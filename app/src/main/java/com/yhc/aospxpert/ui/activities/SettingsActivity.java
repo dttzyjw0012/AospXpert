@@ -100,7 +100,10 @@ public class SettingsActivity extends BaseActivity implements PreferenceFragment
 		}
 
 		//noinspection ConstantValue
-		if (!isLikelyPixelBuild() && !BuildConfig.VERSION_NAME.contains("canary")) {
+		//A17 port builds target any Android 17 ROM (incl. Motorola stock), so warn only below Android 17 (SDK 37)
+		boolean portBuild = BuildConfig.VERSION_NAME.startsWith("a17port");
+		boolean warn = portBuild ? android.os.Build.VERSION.SDK_INT < 37 : !isLikelyPixelBuild() && !BuildConfig.VERSION_NAME.contains("canary");
+		if (warn) {
 			new MaterialAlertDialogBuilder(this, R.style.MaterialComponents_MaterialAlertDialog)
 					.setTitle(R.string.incompatible_alert_title)
 					.setMessage(R.string.incompatible_alert_body)

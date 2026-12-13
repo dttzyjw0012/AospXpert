@@ -7,6 +7,7 @@
 - Fast/slow charging detection fixed (thresholds were read as 0, so every charger counted as fast; upstream bug).
 - QQS brightness slider follows the current quick settings instance after configuration changes.
 - "Show vibration icon" affects only the home status bar again, as before Android 17.
+- No more "Incompatible" warning on every app start on non-Pixel Android 17 ROMs; it now appears only below Android 17.
 - Smaller stability fixes; release packaging stops on errors and checks the signing certificate.
 
 ## a17port-1 (based on AospXpert canary 428)
