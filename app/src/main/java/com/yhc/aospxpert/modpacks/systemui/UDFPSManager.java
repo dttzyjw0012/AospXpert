@@ -91,7 +91,7 @@ public class UDFPSManager extends XposedModPack {
 		}
 		else
 		{
-			ReflectedClass LockIconViewControllerClass = ReflectedClass.of("com.android.keyguard.LockIconViewController");
+			ReflectedClass LockIconViewControllerClass = ReflectedClass.ofIfPossible("com.android.keyguard.LockIconViewController"); //removed in A15+
 
 			LockIconViewControllerClass
 					.after("updateIsUdfpsEnrolled")

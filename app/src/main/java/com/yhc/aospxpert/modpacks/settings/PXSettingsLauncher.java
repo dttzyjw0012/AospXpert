@@ -1,5 +1,6 @@
 package com.yhc.aospxpert.modpacks.settings;
 
+import static de.robv.android.xposed.XposedBridge.log;
 import static de.robv.android.xposed.XposedHelpers.callMethod;
 import static de.robv.android.xposed.XposedHelpers.setObjectField;
 import static com.yhc.aospxpert.modpacks.XPrefs.Xprefs;
@@ -129,10 +130,15 @@ public class PXSettingsLauncher extends XposedModPack {
 		 */
 		@Override
 		public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
+			try {
 			Intent intent = mContext.getPackageManager().getLaunchIntentForPackage(BuildConfig.APPLICATION_ID);
 			mContext.startActivity(intent);
 
 			return true;
+			} catch (Throwable t) {
+				log(t);
+				return false;
+			}
 		}
 	}
 }

@@ -2,6 +2,7 @@
 
 package com.yhc.aospxpert.modpacks.systemui;
 
+import static de.robv.android.xposed.XposedBridge.log;
 import static android.os.SystemClock.uptimeMillis;
 import static android.os.VibrationAttributes.USAGE_ACCESSIBILITY;
 import static android.os.VibrationEffect.EFFECT_TICK;
@@ -111,6 +112,14 @@ public class ScreenGestures extends XposedModPack {
 			hookTouchHandler(PhoneStatusBarViewControllerClass.getClazz());
 		}catch (Throwable ignored){}
 
+		try { //A17: PhoneStatusBarViewController.onTouch was inlined by R8; hook the touch handler that called it instead
+			if (!hasDeclaredMethod(PhoneStatusBarViewControllerClass.getClazz(), "onTouch")) {
+				ReflectedClass.ofIfPossible("com.android.systemui.statusbar.phone.PhoneStatusBarViewController$PhoneStatusBarViewTouchHandler")
+						.before("onTouchEvent")
+						.run(statusbarTouchConsumer);
+			}
+		} catch (Throwable ignored) {}
+
 		//double tap detector for screen off AOD disabled sensor
 		DozeTriggersClass
 				.before("onSensor")
@@ -129,9 +138,13 @@ public class ScreenGestures extends XposedModPack {
 							mTimer.schedule(new TimerTask() {
 								@Override
 								public void run() {
+									try {
 									mDoubleTap = false;
 									if (TapToShowAmbient)
 										showAmbientDisplay(param.thisObject);
+									} catch (Throwable t) {
+										log(t);
+									}
 								}
 							}, 400);
 
@@ -149,7 +162,9 @@ public class ScreenGestures extends XposedModPack {
 				.afterConstruction()
 				.run(param -> new Thread(() -> {
 					SystemUtils.threadSleep(5000); //for some reason lsposed doesn't find methods in the class. so we'll hook to constructor and wait a bit!
-					setHooks(param);
+					try { //runs on a raw thread: an uncaught throwable here would kill SystemUI
+						setHooks(param);
+					} catch (Throwable ignored) {}
 				}).start());
 
 		NotificationPanelViewControllerClass
@@ -166,6 +181,7 @@ public class ScreenGestures extends XposedModPack {
 					catch (Throwable ignored){}
 				});
 
+		//A13-A14; absent in A17 (no-op there)
 		NotificationPanelViewControllerClass
 				.after("createTouchHandler")
 				.run(param -> {
@@ -174,6 +190,26 @@ public class ScreenGestures extends XposedModPack {
 					hookTouchHandler(param.getResult().getClass());
 				});
 	}
+
+	private static boolean hasDeclaredMethod(Class<?> clazz, String name) {
+		if (clazz == null) return false;
+		for (java.lang.reflect.Method method : clazz.getDeclaredMethods()) {
+			if (method.getName().equals(name)) return true;
+		}
+		return false;
+	}
+
+	//double tap to sleep, statusbar only
+	private final ReflectionConsumer statusbarTouchConsumer = param -> {
+		if (!doubleTapToSleepStatusbarEnabled || NotificationPanelViewController == null) return;
+
+		if (!(boolean) getObjectField(NotificationPanelViewController, "mPulsing")
+				&& !(boolean) getObjectField(NotificationPanelViewController, "mDozing")
+				&& (int) getObjectField(NotificationPanelViewController, "mBarState") == SHADE
+				&& (boolean) callMethod(NotificationPanelViewController, "isFullyCollapsed")) {
+			mLockscreenDoubleTapToSleep.onTouchEvent((MotionEvent) param.args[param.args.length - 1]);
+		}
+	};
 
 	private void hookLockScreenCustomizePill() {
         if(!(Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE)) {
@@ -200,26 +236,20 @@ public class ScreenGestures extends XposedModPack {
 	private void showAmbientDisplay(Object dozeTrigger) {
 		if(mDoubleTap) return;
 
-		new Handler(Looper.getMainLooper()).post(() -> //call must be made from main thread
-				callMethod(dozeTrigger, "requestPulse", PULSE_REASON_INTENT, false /* performedProxCheck */, null /* onPulseSuppressedListener */));
+		new Handler(Looper.getMainLooper()).post(() -> { //call must be made from main thread
+			try {
+				callMethod(dozeTrigger, "requestPulse", PULSE_REASON_INTENT, false /* performedProxCheck */, null /* onPulseSuppressedListener */);
+			} catch (Throwable t) {
+				log(t);
+			}
+		});
 	}
 
 	private void hookTouchHandler(Class<?> touchHanlderClass) {
 		ReflectedClass TouchHandlerClass = ReflectedClass.of(touchHanlderClass);
-		ReflectionConsumer touchConsumer = param -> {
-			if (!doubleTapToSleepStatusbarEnabled) return;
 
-			//double tap to sleep, statusbar only
-			if (!(boolean) getObjectField(NotificationPanelViewController, "mPulsing")
-					&& !(boolean) getObjectField(NotificationPanelViewController, "mDozing")
-					&& (int) getObjectField(NotificationPanelViewController, "mBarState") == SHADE
-					&& (boolean) callMethod(NotificationPanelViewController, "isFullyCollapsed")) {
-				mLockscreenDoubleTapToSleep.onTouchEvent((MotionEvent) param.args[param.args.length - 1]);
-			}
-		};
-
-		TouchHandlerClass.before("onTouch").run(touchConsumer);  //13 QPR2
-		TouchHandlerClass.before("handleTouchEvent").run(touchConsumer); //A13 R18
+		TouchHandlerClass.before("onTouch").run(statusbarTouchConsumer);  //13 QPR2
+		TouchHandlerClass.before("handleTouchEvent").run(statusbarTouchConsumer); //A13 R18
 	}
 
 	private void setHooks(XC_MethodHook.MethodHookParam param) {
@@ -330,7 +360,11 @@ public class ScreenGestures extends XposedModPack {
 		try {
 			return !((boolean) callMethod(mStatusBarKeyguardViewManager, "isShowing"));
 		} catch (Throwable ignored) {
-			return !getBooleanField(mStatusBarKeyguardViewManager, "mLastShowing");
+			try { //A17: isShowing() inlined by R8
+				return !getBooleanField(mStatusBarKeyguardViewManager, "mShowing");
+			} catch (Throwable ignored2) {
+				return !getBooleanField(mStatusBarKeyguardViewManager, "mLastShowing");
+			}
 		}
 	}
 

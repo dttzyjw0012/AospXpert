@@ -9,14 +9,14 @@ plugins {
 android {
 
 	namespace = "com.yhc.aospxpert"
-	compileSdk = 35
+	compileSdk = 36
 
 	defaultConfig {
 		applicationId = "com.yhc.aospxpert"
 		minSdk = 33
 		targetSdk = 35
-		versionCode = 428
-		versionName = "aosp-canary-428"
+		versionCode = 10002 //A17 port: above upstream codes so the inherited in-app updater never offers an upstream build
+		versionName = "a17port-2"
 		setProperty("archivesBaseName", "AOSPXpert.apk")
 		ndk {
 			//noinspection ChromeOsAbiSupport
@@ -24,22 +24,30 @@ android {
 		}
 	}
 
+	//Release signing: release-keystore.properties holds storeFile + keyAlias (not secret). Passwords come from the
+	//environment (tools/release.sh prompts for them, nothing is stored), or from the properties file as before.
+	//Without either, release builds fall back to the debug key (test builds).
 	val keystorePropertiesFile = rootProject.file("release-keystore.properties")
 	var releaseSigning = signingConfigs.getByName("debug")
 
-	try {
-		val keystoreProperties = Properties()
+	val keystoreProperties = Properties()
+	if (keystorePropertiesFile.exists()) {
 		FileInputStream(keystorePropertiesFile).use { inputStream ->
 			keystoreProperties.load(inputStream)
 		}
-
+	}
+	val envStorePassword = System.getenv("AOSPXPERT_KEYSTORE_PASSWORD")
+	if (envStorePassword != null && (keystoreProperties.getProperty("storeFile") == null || keystoreProperties.getProperty("keyAlias") == null)) {
+		throw GradleException("AOSPXPERT_KEYSTORE_PASSWORD is set but release-keystore.properties lacks storeFile/keyAlias")
+	}
+	val storePasswordValue = envStorePassword ?: keystoreProperties.getProperty("storePassword")
+	if (storePasswordValue != null && keystoreProperties.getProperty("storeFile") != null) {
 		releaseSigning = signingConfigs.create("release") {
 			keyAlias = keystoreProperties.getProperty("keyAlias")
-			keyPassword = keystoreProperties.getProperty("keyPassword")
+			keyPassword = System.getenv("AOSPXPERT_KEY_PASSWORD") ?: keystoreProperties.getProperty("keyPassword") ?: storePasswordValue
 			storeFile = rootProject.file(keystoreProperties.getProperty("storeFile"))
-			storePassword = keystoreProperties.getProperty("storePassword")
+			storePassword = storePasswordValue
 		}
-	} catch (ignored: Exception) {
 	}
 
 	buildTypes {

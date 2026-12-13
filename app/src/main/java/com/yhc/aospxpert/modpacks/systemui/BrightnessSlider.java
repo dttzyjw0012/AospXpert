@@ -1,10 +1,14 @@
 package com.yhc.aospxpert.modpacks.systemui;
 
 import static android.view.ViewGroup.LayoutParams.MATCH_PARENT;
+import static de.robv.android.xposed.XposedBridge.log;
 import static de.robv.android.xposed.XposedHelpers.callMethod;
 import static de.robv.android.xposed.XposedHelpers.callStaticMethod;
 import static de.robv.android.xposed.XposedHelpers.getIntField;
+import static de.robv.android.xposed.XposedHelpers.getAdditionalInstanceField;
 import static de.robv.android.xposed.XposedHelpers.getObjectField;
+import static de.robv.android.xposed.XposedHelpers.getStaticObjectField;
+import static de.robv.android.xposed.XposedHelpers.setAdditionalInstanceField;
 import static de.robv.android.xposed.XposedHelpers.setObjectField;
 import static com.yhc.aospxpert.modpacks.XPrefs.Xprefs;
 import static com.yhc.aospxpert.modpacks.utils.toolkit.ReflectionTools.findMethod;
@@ -33,6 +37,7 @@ import android.widget.LinearLayout;
 import androidx.annotation.NonNull;
 import androidx.core.content.res.ResourcesCompat;
 
+import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -117,6 +122,8 @@ public class BrightnessSlider extends XposedModPack {
 				case "BrightnessSlierOnBottom":
 					setQSVisibility();
 					setQQSVisibility();
+					applyComposeBrightnessVisibility();
+					bumpComposePrefEpoch();
 					break;
 			}
 		}
@@ -135,22 +142,110 @@ public class BrightnessSlider extends XposedModPack {
 		if (!BrightnessHookEnabled || !listenPackage.equals(lpParam.packageName)) //master switch
 			return;
 
-		ReflectedClass QSPanelControllerClass = ReflectedClass.of("com.android.systemui.qs.QSPanelController");
-		ReflectedClass BrightnessMirrorHandlerClass = ReflectedClass.of("com.android.systemui.settings.brightness.BrightnessMirrorHandler");
-		ReflectedClass QuickQSPanelControllerClass = ReflectedClass.of("com.android.systemui.qs.QuickQSPanelController");
-		ReflectedClass QSPanelControllerBaseClass = ReflectedClass.of("com.android.systemui.qs.QSPanelControllerBase");
+		//View-based QS classes: absent on pure-Compose QS builds (AOSP 17). Motorola A17 keeps them. ofIfPossible makes hooks no-ops if missing
+		ReflectedClass QSPanelControllerClass = ReflectedClass.ofIfPossible("com.android.systemui.qs.QSPanelController");
+		ReflectedClass BrightnessMirrorHandlerClass = ReflectedClass.ofIfPossible("com.android.systemui.settings.brightness.BrightnessMirrorHandler");
+		ReflectedClass QuickQSPanelControllerClass = ReflectedClass.ofIfPossible("com.android.systemui.qs.QuickQSPanelController");
+		ReflectedClass QSPanelControllerBaseClass = ReflectedClass.ofIfPossible("com.android.systemui.qs.QSPanelControllerBase");
 		ReflectedClass CentralSurfacesImplClass = ReflectedClass.ofIfPossible("com.android.systemui.statusbar.phone.CentralSurfacesImpl");
-		ReflectedClass QSPanelClass = ReflectedClass.of("com.android.systemui.qs.QSPanel");
-		ReflectedClass BrightnessSliderControllerClass = ReflectedClass.of("com.android.systemui.settings.brightness.BrightnessSliderController");
-		ReflectedClass BrightnessSliderViewClass = ReflectedClass.of("com.android.systemui.settings.brightness.BrightnessSliderView");
-		ReflectedClass QSTileViewImplClass = ReflectedClass.of("com.android.systemui.qs.tileimpl.QSTileViewImpl");
+		ReflectedClass QSPanelClass = ReflectedClass.ofIfPossible("com.android.systemui.qs.QSPanel");
+		ReflectedClass BrightnessSliderControllerClass = ReflectedClass.ofIfPossible("com.android.systemui.settings.brightness.BrightnessSliderController");
+		ReflectedClass BrightnessSliderViewClass = ReflectedClass.ofIfPossible("com.android.systemui.settings.brightness.BrightnessSliderView");
+		ReflectedClass QSTileViewImplClass = ReflectedClass.ofIfPossible("com.android.systemui.qs.tileimpl.QSTileViewImpl");
+
+		//Compose QQS brightness: QuickQuickSettingsLayout(tiles, media, mediaInRow, Composer, $changed) has no brightness slot.
+		//When enabled, render QuickSettingsLayout(brightness, tiles, media, ...) at the same call site instead, with a brightness
+		//lambda that calls BrightnessSliderContainer on the captured QuickSettingsContainerViewModel's brightnessSliderViewModel.
+		ReflectedClass QSFragmentComposeKtClass = ReflectedClass.ofIfPossible("com.android.systemui.qs.composefragment.QSFragmentComposeKt");
+		QSFragmentComposeKtClass
+				.before("QuickQuickSettingsLayout")
+				.run(param -> {
+					try {
+						logOnce("QQS layout hook called: QQSBrightnessEnabled=" + QQSBrightnessEnabled + " QSBrightnessDisabled=" + QSBrightnessDisabled + " args=" + param.args.length + " mediaInRow=" + (param.args.length > 2 ? param.args[2] : "?"));
+						if (mComposePrefEpochState == null && param.args.length > 0) captureComposeContainerViewModel(param.args[0]);
+						readComposePrefEpoch();
+						if (!QQSBrightnessEnabled || QSBrightnessDisabled) return;
+						if (param.args.length != 5 || !(param.args[2] instanceof Boolean) || (Boolean) param.args[2]) return; //media in row: keep stock
+						captureComposeContainerViewModel(param.args[0]);
+						Object brightness = getComposeQQSBrightnessLambda();
+						if (brightness == null) {
+							logOnce("QQS brightness: no QuickSettingsContainerViewModel/brightness VM found");
+							return;
+						}
+						logOnce("QQS brightness: compose hook active");
+
+						Method qsLayout = findComposeQSLayoutMethod(QSFragmentComposeKtClass.getClazz());
+						if (qsLayout == null) return;
+
+						//A failure mid-composition corrupts the composer and crashes SystemUI later, so it can't be caught.
+						//Persist a marker around the first attempt; if SystemUI dies before clearing it, never try again.
+						if (!mComposeQQSVerified) {
+							if (QQS_COMPOSE_ATTEMPT.equals(Xprefs.getString(QQS_COMPOSE_PENDING_KEY, ""))) {
+								logOnce("QQS brightness: disabled — a previous attempt crashed SystemUI: " + Xprefs.getString(QQS_COMPOSE_ERROR_KEY, "?"));
+								return;
+							}
+							//commit, not apply: the marker must be on disk before the call that may kill SystemUI
+							if (!Xprefs.edit().putString(QQS_COMPOSE_PENDING_KEY, QQS_COMPOSE_ATTEMPT).commit()) {
+								logOnce("QQS brightness: skipped — could not persist the crash marker");
+								return;
+							}
+						}
+						qsLayout.invoke(null, brightness, param.args[0], param.args[1], false, param.args[3], 0);
+						param.setResult(null);
+						if (!mComposeQQSVerified) {
+							mComposeQQSVerified = true;
+							Xprefs.edit().putString(QQS_COMPOSE_PENDING_KEY, "").commit();
+						}
+					} catch (Throwable t) {
+						log("AospXpert BrightnessSlider: compose QQS brightness failed:");
+						log(t);
+						//persisted because logcat often rotates before it can be captured; read from the app's shared_prefs
+						try {
+							Xprefs.edit().putString(QQS_COMPOSE_ERROR_KEY, describeCauses(t)).commit();
+						} catch (Throwable ignored) {}
+					}
+				});
+
+		//Compose QS: QuickSettingsLayout(brightness, tiles, media, mediaInRow, Composer, $changed) draws brightness, tiles, media
+		//in a Column. Swapping the first two lambdas puts the slider under the tiles. $changed=0 ("unknown") makes Compose
+		//re-compare the swapped params instead of trusting per-param stability bits. Skipped when media sits in a row with tiles.
+		ReflectedClass.ofIfPossible("com.android.systemui.qs.composefragment.QSFragmentComposeKt")
+				.before("QuickSettingsLayout")
+				.run(param -> {
+					try {
+						captureComposeContainerViewModel(param.args.length > 1 ? param.args[1] : null);
+						readComposePrefEpoch();
+						if (!BrightnessSliderOnBottom || QSBrightnessDisabled) return;
+						if (param.args.length != 6 || !(param.args[3] instanceof Boolean) || (Boolean) param.args[3]) return;
+						Object brightness = param.args[0];
+						param.args[0] = param.args[1];
+						param.args[1] = brightness;
+						param.args[5] = 0;
+					} catch (Throwable t) {
+						log("AospXpert BrightnessSlider: compose bottom placement failed: " + t);
+					}
+				});
+
+		//Compose QS (A17; Motorola "classic" style): slider visibility is a hydrated Compose state read inline from
+		//QuickSettingsContainerViewModel.isBrightnessSliderVisible$delegate.$internalState, so swap that state object
+		ReflectedClass.ofIfPossible("com.android.systemui.qs.ui.viewmodel.QuickSettingsContainerViewModel")
+				.afterConstruction()
+				.run(param -> {
+					try {
+						mComposeContainerViewModels.add(param.thisObject);
+						mLatestComposeContainerVM = new java.lang.ref.WeakReference<>(param.thisObject);
+						applyComposeBrightnessVisibility(param.thisObject);
+					} catch (Throwable t) {
+						log("AospXpert BrightnessSlider: compose visibility hook failed: " + t);
+					}
+				});
 
 		QSTileViewImplClass
 				.afterConstruction()
 				.run(param -> QSTV = param.thisObject);
 
-		DejankUtilsClass = ReflectedClass.of("com.android.systemui.DejankUtils");
-		BrightnessControllerClass = ReflectedClass.of("com.android.systemui.settings.brightness.BrightnessController");
+		DejankUtilsClass = ReflectedClass.ofIfPossible("com.android.systemui.DejankUtils");
+		BrightnessControllerClass = ReflectedClass.ofIfPossible("com.android.systemui.settings.brightness.BrightnessController");
 
 		BrightnessSliderViewClass
 				.before("dispatchTouchEvent")
@@ -180,7 +275,14 @@ public class BrightnessSlider extends XposedModPack {
 							Resources res = mContext.getResources();
 
 							slider.post(() -> {
-								FrameLayout parent = (FrameLayout) slider.getParent();
+							try { //runs outside the hook: an exception here would crash SystemUI
+								//resolve resources before touching the hierarchy, so a failure can't leave the slider detached
+								@SuppressLint("DiscouragedApi")
+								int toggleSize = res.getDimensionPixelSize(res.getIdentifier("brightness_mirror_height", "dimen", mContext.getPackageName()));
+								@SuppressLint("DiscouragedApi")
+								int toggleMargin = res.getDimensionPixelSize(res.getIdentifier("qs_tile_margin_horizontal", "dimen", mContext.getPackageName()));
+
+								if (!(slider.getParent() instanceof FrameLayout parent)) return;
 								parent.removeView(slider);
 
 								LinearLayout innerLayout = new LinearLayout(mContext);
@@ -190,17 +292,19 @@ public class BrightnessSlider extends XposedModPack {
 								parent.addView(innerLayout);
 
 								View toggleView = new View(mContext);
-								@SuppressLint("DiscouragedApi")
-								int toggleSize = res.getDimensionPixelSize(res.getIdentifier("brightness_mirror_height", "dimen", mContext.getPackageName()));
 								LinearLayout.LayoutParams toggleViewParams = new LinearLayout.LayoutParams(toggleSize, toggleSize);
 								toggleViewParams.weight = 0;
-								toggleViewParams.setMarginStart(res.getDimensionPixelSize(res.getIdentifier("qs_tile_margin_horizontal", "dimen", mContext.getPackageName())));
+								toggleViewParams.setMarginStart(toggleMargin);
 								toggleView.setLayoutParams(toggleViewParams);
 
 								toggleView.setOnClickListener(v -> {
+									try {
 									if (SystemClock.uptimeMillis() > mLastAutoToggleClick + 500) { //falsing prevention
 										mLastAutoToggleClick = SystemClock.uptimeMillis();
 										toggleAutoBrightness();
+									}
+									} catch (Throwable t) {
+										log(t);
 									}
 								});
 
@@ -217,11 +321,24 @@ public class BrightnessSlider extends XposedModPack {
 								mContext.getContentResolver().registerContentObserver(Settings.System.getUriFor("screen_brightness_mode"), false, new ContentObserver(new Handler(mContext.getMainLooper())) {
 									@Override
 									public void onChange(boolean selfChange) {
-										setAutoBrightnessIcon(toggleView);
+										try {
+											setAutoBrightnessIcon(toggleView);
+										} catch (Throwable t) {
+											log(t);
+										}
 									}
 								});
 
-								mQSAutoBrightnessCallbacks.add(() -> setAutoBrightnessVisibility(toggleView));
+								mQSAutoBrightnessCallbacks.add(() -> {
+									try {
+										setAutoBrightnessVisibility(toggleView);
+									} catch (Throwable t) {
+										log(t);
+									}
+								});
+							} catch (Throwable t) {
+								log("BrightnessSlider: auto-brightness toggle placement failed: " + t);
+							}
 							});
 						} catch (Throwable ignored) {
 						}
@@ -248,12 +365,18 @@ public class BrightnessSlider extends XposedModPack {
 					}
 				}).start());
 
+		ReflectedClass.ReflectionConsumer brightnessMarginHook = param -> {
+			setSliderMargins((View) getObjectField(param.thisObject, "mBrightnessView"));
+			param.setResult(null);
+		};
+
 		QSPanelClass
 				.before("setBrightnessViewMargin")
-				.run(param -> {
-					setSliderMargins((View) getObjectField(param.thisObject, "mBrightnessView"));
-					param.setResult(null);
-				});
+				.run(brightnessMarginHook);
+
+		QSPanelClass //A17 (R8-renamed)
+				.before("setBrightnessViewMargin$1")
+				.run(brightnessMarginHook);
 
 		QSPanelControllerBaseClass
 				.after("setTiles")
@@ -268,8 +391,16 @@ public class BrightnessSlider extends XposedModPack {
 				.run(param -> {
 					QSPanelController = param.thisObject;
 
-					brightnessControllerFactory = param.args[11];
-					brightnessSliderFactory = param.args[12];
+					try {
+						brightnessControllerFactory = getObjectField(param.thisObject, "mBrightnessControllerFactory");
+						brightnessSliderFactory = getObjectField(param.thisObject, "mBrightnessSliderControllerFactory");
+					} catch (Throwable ignored) {}
+					if (brightnessControllerFactory == null || brightnessSliderFactory == null) {
+						try { //fields stripped by R8 on some builds: fall back to constructor positions
+							brightnessControllerFactory = param.args[11];
+							brightnessSliderFactory = param.args[12];
+						} catch (Throwable ignored) {}
+					}
 					mTunerService = getObjectField(param.thisObject, "mTunerService");
 
 					dataCollected(0, BrightnessMirrorHandlerClass);
@@ -294,10 +425,22 @@ public class BrightnessSlider extends XposedModPack {
 		QuickQSPanelControllerClass
 				.before("onViewAttached")
 				.run(param -> {
-					try {
-						callMethod(mBrightnessMirrorHandler, "onQsPanelDettached");
-						callMethod(mBrightnessController, "unregisterCallbacks");
-					} catch (Throwable ignored) {
+					if (mBrightnessMirrorHandler != null) {
+						try {
+							callMethod(mBrightnessMirrorHandler, "onQsPanelDettached");
+						} catch (Throwable ignored) { //A17: method stripped. do what it did
+							try {
+								Object mirrorController = getObjectField(mBrightnessMirrorHandler, "mirrorController");
+								if (mirrorController != null) {
+									callMethod(mirrorController, "removeCallback", getObjectField(mBrightnessMirrorHandler, "brightnessMirrorListener"));
+								}
+							} catch (Throwable ignored1) {}
+						}
+					}
+					if (mBrightnessController != null) {
+						try {
+							callMethod(mBrightnessController, "unregisterCallbacks");
+						} catch (Throwable ignored) {}
 					}
 				});
 	}
@@ -314,6 +457,12 @@ public class BrightnessSlider extends XposedModPack {
 	}
 
 	private void setAutoBrightnessIcon(View brightnessToggle) {
+		try { //also called from a ContentObserver, outside any hook
+			setAutoBrightnessIconInternal(brightnessToggle);
+		} catch (Throwable ignored) {}
+	}
+
+	private void setAutoBrightnessIconInternal(View brightnessToggle) {
 		boolean enabled = isAutoBrightnessEnabled();
 
 		OvalShape backgroundShape = new OvalShape();
@@ -419,10 +568,236 @@ public class BrightnessSlider extends XposedModPack {
 		duringSliderPlacement = false;
 	}
 
+	private final Set<Object> mComposeContainerViewModels = java.util.Collections.newSetFromMap(new java.util.WeakHashMap<>());
+	//the set above is unordered and keeps destroyed VMs until GC; this is the one seen last (in the current layout call)
+	private java.lang.ref.WeakReference<Object> mLatestComposeContainerVM = new java.lang.ref.WeakReference<>(null);
+	private static final String COMPOSE_ORIG_STATE = "AospXpertOrigBrightnessState";
+	private static final String COMPOSE_HIDDEN_STATE = "AospXpertHiddenBrightnessState";
+
+	private void applyComposeBrightnessVisibility() {
+		for (Object vm : mComposeContainerViewModels.toArray()) {
+			applyComposeBrightnessVisibility(vm);
+		}
+	}
+
+	private void applyComposeBrightnessVisibility(Object containerViewModel) {
+		try {
+			Object delegate = getObjectField(containerViewModel, "isBrightnessSliderVisible$delegate");
+			Object origState = getAdditionalInstanceField(delegate, COMPOSE_ORIG_STATE);
+			if (origState == null) {
+				origState = getObjectField(delegate, "$internalState");
+				setAdditionalInstanceField(delegate, COMPOSE_ORIG_STATE, origState);
+			}
+
+			if (QSBrightnessDisabled) {
+				Object hiddenState = getAdditionalInstanceField(delegate, COMPOSE_HIDDEN_STATE);
+				if (hiddenState == null) {
+					Class<?> policyClass = ReflectedClass.of("androidx.compose.runtime.SnapshotMutationPolicy").getClazz();
+					hiddenState = origState.getClass()
+							.getConstructor(Object.class, policyClass)
+							.newInstance(Boolean.FALSE, findMutationPolicy(origState, policyClass));
+					setAdditionalInstanceField(delegate, COMPOSE_HIDDEN_STATE, hiddenState);
+				}
+				setObjectField(delegate, "$internalState", hiddenState);
+			} else {
+				setObjectField(delegate, "$internalState", origState);
+			}
+		} catch (Throwable t) {
+			log("AospXpert BrightnessSlider: compose visibility failed: " + t);
+		}
+	}
+
+	/*
+	 * Prefs are read inside our layout hooks, but Compose only re-runs them when a state they read changes. Reading this
+	 * state from the hooks subscribes the calling recompose scope (the QQS/QS element), so bumping it on a pref change
+	 * makes those layouts recompose immediately — and also re-reads the swapped brightness-visibility state.
+	 */
+	private Object mComposePrefEpochState = null;
+
+	private void readComposePrefEpoch() {
+		try {
+			if (mComposePrefEpochState == null) {
+				for (Object vm : mComposeContainerViewModels.toArray()) {
+					Object delegate = getObjectField(vm, "isBrightnessSliderVisible$delegate");
+					Object state = getAdditionalInstanceField(delegate, COMPOSE_ORIG_STATE);
+					if (state == null) state = getObjectField(delegate, "$internalState");
+					Class<?> policyClass = state.getClass().getClassLoader().loadClass("androidx.compose.runtime.SnapshotMutationPolicy");
+					mComposePrefEpochState = state.getClass()
+							.getConstructor(Object.class, policyClass)
+							.newInstance(0, findMutationPolicy(state, policyClass));
+					break;
+				}
+			}
+			if (mComposePrefEpochState != null) callMethod(mComposePrefEpochState, "getValue");
+		} catch (Throwable t) {
+			logOnce("pref epoch read failed: " + t);
+		}
+	}
+
+	private void bumpComposePrefEpoch() {
+		final Object state = mComposePrefEpochState;
+		if (state == null) return;
+		new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
+			try {
+				callMethod(state, "setValue", ((Integer) callMethod(state, "getValue")) + 1);
+			} catch (Throwable t) {
+				log("AospXpert BrightnessSlider: pref epoch bump failed: " + t);
+			}
+		});
+	}
+
+	private final Set<String> mLoggedOnce = new ArraySet<>();
+
+	private void logOnce(String msg) {
+		if (mLoggedOnce.add(msg)) log("AospXpert BrightnessSlider: " + msg);
+	}
+
+	/**
+	 * Hooks can install after SystemUI already built its QS view models, so construction hooks may miss them.
+	 * Composable lambdas passed into the QS layouts capture the fragment view model; find its containerViewModel
+	 * by walking captured fields (through ComposableLambdaImpl._block etc.).
+	 */
+	private void captureComposeContainerViewModel(Object lambda) {
+		try {
+			Object containerVM = findContainerViewModel(lambda, 0, new java.util.IdentityHashMap<>());
+			if (containerVM == null) return;
+			if (mLatestComposeContainerVM.get() != containerVM) mLatestComposeContainerVM = new java.lang.ref.WeakReference<>(containerVM);
+			if (mComposeContainerViewModels.add(containerVM)) {
+				applyComposeBrightnessVisibility(containerVM);
+			}
+		} catch (Throwable t) {
+			logOnce("capture failed: " + t);
+		}
+	}
+
+	private static final String CONTAINER_VM_CLASS = "com.android.systemui.qs.ui.viewmodel.QuickSettingsContainerViewModel";
+
+	private static Object findContainerViewModel(Object obj, int depth, java.util.IdentityHashMap<Object, Boolean> seen) throws IllegalAccessException {
+		if (obj == null || depth > 4 || seen.put(obj, Boolean.TRUE) != null) return null;
+		Class<?> cls = obj.getClass();
+		if (CONTAINER_VM_CLASS.equals(cls.getName())) return obj;
+		String name = cls.getName();
+		if (cls.isPrimitive() || cls.isArray() || name.startsWith("java.") || name.startsWith("android.") || obj instanceof View) return null;
+		for (Class<?> c = cls; c != null && c != Object.class; c = c.getSuperclass()) {
+			for (java.lang.reflect.Field f : c.getDeclaredFields()) {
+				if (java.lang.reflect.Modifier.isStatic(f.getModifiers()) || f.getType().isPrimitive()) continue;
+				f.setAccessible(true);
+				Object found = findContainerViewModel(f.get(obj), depth + 1, seen);
+				if (found != null) return found;
+			}
+		}
+		return null;
+	}
+
+	private static final String QQS_COMPOSE_PENDING_KEY = "AospXpertQQSComposeBrightnessAttempt";
+	private static final String QQS_COMPOSE_ERROR_KEY = "AospXpertQQSComposeBrightnessError";
+	//bump when the compose QQS call changes, so a build that may fix a previous crash gets one new attempt
+	private static final String QQS_COMPOSE_ATTEMPT = "build11";
+	private boolean mComposeQQSVerified = false;
+	private Method mComposeQSLayoutMethod = null;
+	private Object mComposeQQSBrightnessLambda = null;
+	private Object mComposeQQSBrightnessVM = null;
+
+	private Method findComposeQSLayoutMethod(Class<?> qsFragmentComposeKt) {
+		if (mComposeQSLayoutMethod == null && qsFragmentComposeKt != null) {
+			for (Method m : qsFragmentComposeKt.getDeclaredMethods()) {
+				if (m.getName().equals("QuickSettingsLayout") && m.getParameterCount() == 6) {
+					m.setAccessible(true);
+					mComposeQSLayoutMethod = m;
+					break;
+				}
+			}
+		}
+		return mComposeQSLayoutMethod;
+	}
+
+	/** A SystemUI-classloader Function2(Composer, Int) that composes the stock brightness slider; null if not available yet. */
+	private Object getComposeQQSBrightnessLambda() throws Throwable {
+		Object containerVM = mLatestComposeContainerVM.get();
+		if (containerVM == null) return null;
+		Object brightnessVM = getObjectField(containerVM, "brightnessSliderViewModel");
+		if (brightnessVM == null) return null;
+		if (brightnessVM == mComposeQQSBrightnessVM && mComposeQQSBrightnessLambda != null) return mComposeQQSBrightnessLambda;
+
+		ClassLoader cl = brightnessVM.getClass().getClassLoader();
+		Class<?> function2 = cl.loadClass("kotlin.jvm.functions.Function2");
+		Object unit = getStaticObjectField(cl.loadClass("kotlin.Unit"), "INSTANCE");
+		Class<?> sliderKt = cl.loadClass("com.android.systemui.brightness.ui.compose.BrightnessSliderKt");
+		Method container = null;
+		for (Method m : sliderKt.getDeclaredMethods()) {
+			if (m.getName().equals("BrightnessSliderContainer") && m.getParameterCount() == 7) {
+				container = m;
+				break;
+			}
+		}
+		if (container == null) return null;
+		container.setAccessible(true);
+
+		//same colors the expanded panel uses: idle = Transparent, mirror = shade_panel_fallback (Compose Color packs sRGB argb in the high 32 bits)
+		int mirrorArgb = mContext.getColor(mContext.getResources().getIdentifier("shade_panel_fallback", "color", mContext.getPackageName()));
+		Object containerColors = cl.loadClass("com.android.systemui.brightness.ui.compose.ContainerColors")
+				.getDeclaredConstructor(long.class, long.class)
+				.newInstance(0L, (mirrorArgb & 0xFFFFFFFFL) << 32);
+
+		//pass every parameter explicitly: R8 dropped the modifier default from BrightnessSliderContainer (its only caller passes
+		//one), so a null modifier with the $default bit set NPEs mid-composition (dex-checked, device-observed)
+		Object modifier = getStaticObjectField(cl.loadClass("androidx.compose.ui.Modifier"), "Companion");
+		Object dimensions = getStaticObjectField(cl.loadClass("com.android.systemui.brightness.ui.compose.BrightnessSliderDimensions"), "Default");
+		if (modifier == null || dimensions == null) return null;
+
+		final Method containerMethod = container;
+		final Object vm = brightnessVM;
+		mComposeQQSBrightnessLambda = java.lang.reflect.Proxy.newProxyInstance(cl, new Class<?>[]{function2}, (proxy, method, args) -> {
+			switch (method.getName()) {
+				case "invoke":
+					//BrightnessSliderContainer(vm, modifier, colors, dimensions, composer, $changed=0, $default=0)
+					containerMethod.invoke(null, vm, modifier, containerColors, dimensions, args[0], 0, 0);
+					return unit;
+				case "equals":
+					return proxy == args[0];
+				case "hashCode":
+					return System.identityHashCode(proxy);
+				case "toString":
+					return "AospXpertQQSBrightness";
+			}
+			return null;
+		});
+		mComposeQQSBrightnessVM = brightnessVM;
+		return mComposeQQSBrightnessLambda;
+	}
+
+	/** Cause chain, innermost first, each with its top frames (outer frames are just the composition stack). */
+	private static String describeCauses(Throwable t) {
+		java.util.List<Throwable> chain = new java.util.ArrayList<>();
+		for (Throwable c = t; c != null && chain.size() < 10 && !chain.contains(c); c = c.getCause()) chain.add(c);
+		StringBuilder sb = new StringBuilder();
+		for (int i = chain.size() - 1; i >= 0; i--) {
+			Throwable c = chain.get(i);
+			sb.append(c).append('\n');
+			StackTraceElement[] st = c.getStackTrace();
+			for (int j = 0; j < Math.min(st.length, 25); j++) sb.append("  at ").append(st[j]).append('\n');
+			for (Throwable sup : c.getSuppressed()) sb.append("  suppressed: ").append(sup).append('\n');
+		}
+		return sb.length() > 12000 ? sb.substring(0, 12000) : sb.toString();
+	}
+
+	private static Object findMutationPolicy(Object state, Class<?> policyClass) throws IllegalAccessException {
+		for (Class<?> c = state.getClass(); c != null; c = c.getSuperclass()) {
+			for (java.lang.reflect.Field f : c.getDeclaredFields()) {
+				if (policyClass.isAssignableFrom(f.getType())) {
+					f.setAccessible(true);
+					return f.get(state);
+				}
+			}
+		}
+		throw new IllegalStateException("no SnapshotMutationPolicy field");
+	}
+
 	private void setQSVisibility() {
 		try {
 			ViewGroup mView = (ViewGroup) getObjectField(QSPanelController, "mView");
 			mView.post(() -> {
+				try {
 				View mBrightnessView = (View) getObjectField(mView, "mBrightnessView");
 				try {
 					if (QSBrightnessDisabled) {
@@ -431,6 +806,9 @@ public class BrightnessSlider extends XposedModPack {
 						setBrightnessView(mView, mBrightnessView, false);
 					}
 				} catch (Exception ignored) {
+				}
+				} catch (Throwable t) {
+					log(t);
 				}
 			});
 		} catch (Throwable ignored) {
@@ -450,7 +828,7 @@ public class BrightnessSlider extends XposedModPack {
 				} else {
 					((ViewGroup) QQSBrightnessSliderView.getParent()).removeView(QQSBrightnessSliderView);
 				}
-			} catch (Exception ignored) {
+			} catch (Throwable ignored) {
 			}
 		});
 	}

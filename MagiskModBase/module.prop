@@ -1,8 +1,7 @@
 id=AOSPXpert
-name=AOSP Xpert
-version=aosp canary 428
-versionCode=428
-author=AOSP Xpert Team
-description=Xposed based module for customizations on AOSP roms. Android 13+
-updateJson=https://raw.githubusercontent.com/dttzyjw0012/AospXpert/stable/MagiskModuleUpdate_Xposed.json
+name=AOSP Xpert (Android 17 port)
+version=a17port-2 (based on canary 428)
+versionCode=10002
+author=AOSP Xpert Team, Android 17 port
+description=Xposed based module for customizations on AOSP roms. Unofficial Android 17 port, provided as-is; tested only on a Motorola Edge 50 Ultra (stock A17).
 minMagisk=25000

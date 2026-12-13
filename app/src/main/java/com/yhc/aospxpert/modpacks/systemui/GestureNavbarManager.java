@@ -212,6 +212,20 @@ public class GestureNavbarManager extends XposedModPack {
 					refreshNavbar();
 				});
 
+		//A17: createView() is inlined into inflateButtons() by R8 and NavigationHandle.setVertical() is gone; resize inflated handles afterwards
+		if(NavigationBarInflaterViewClass.getClazz() != null
+				&& !hasDeclaredMethod(NavigationBarInflaterViewClass.getClazz(), "createView"))
+		{
+			Class<?> navigationHandleClazz = NavigationHandleClass.getClazz();
+			NavigationBarInflaterViewClass
+					.after("inflateButtons")
+					.run(param -> {
+						try {
+							resizeHomeHandles((ViewGroup) param.args[1], navigationHandleClazz);
+						} catch (Throwable ignored) {}
+					});
+		}
+
 		NavigationBarInflaterViewClass
 				.after("createView")
 				.run(param -> {
@@ -227,6 +241,35 @@ public class GestureNavbarManager extends XposedModPack {
 				});
 		//endregion
 
+	}
+
+	private static boolean hasDeclaredMethod(Class<?> clazz, String name) {
+		for (java.lang.reflect.Method method : clazz.getDeclaredMethods()) {
+			if (method.getName().equals(name)) return true;
+		}
+		return false;
+	}
+
+	private void resizeHomeHandles(ViewGroup parent, Class<?> navigationHandleClazz) {
+		for (int i = 0; i < parent.getChildCount(); i++) {
+			View child = parent.getChildAt(i);
+			if (navigationHandleClazz.isInstance(child)) {
+				ViewGroup.LayoutParams lp = child.getLayoutParams();
+				if (lp == null) continue;
+
+				Object originalWidth = getAdditionalInstanceField(child, "originalWidth");
+				if (originalWidth == null) {
+					originalWidth = lp.width;
+					setAdditionalInstanceField(child, "originalWidth", originalWidth);
+				}
+				if ((int) originalWidth <= 0) continue; //match_parent / wrap_content: nothing to scale
+
+				lp.width = Math.round((int) originalWidth * widthFactor);
+				child.setLayoutParams(lp);
+			} else if (child instanceof ViewGroup) {
+				resizeHomeHandles((ViewGroup) child, navigationHandleClazz);
+			}
+		}
 	}
 
 	//region Back gesture

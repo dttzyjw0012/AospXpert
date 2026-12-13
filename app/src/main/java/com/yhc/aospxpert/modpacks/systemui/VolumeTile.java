@@ -1,5 +1,6 @@
 package com.yhc.aospxpert.modpacks.systemui;
 
+import static de.robv.android.xposed.XposedBridge.log;
 import static android.media.AudioManager.STREAM_MUSIC;
 import static android.service.quicksettings.Tile.STATE_INACTIVE;
 import static java.lang.Math.round;
@@ -109,10 +110,14 @@ public class VolumeTile extends SlidingTile {
 	@Override
 	public void init() {
 		new Thread(() -> {
+			try {
 			minVol = AudioManager().getStreamMinVolume(STREAM_MUSIC);
 			maxVol = AudioManager().getStreamMaxVolume(STREAM_MUSIC);
 
 			currentVolumePercent = getCurrentVolumePercent();
+			} catch (Throwable t) {
+				log(t);
+			}
 		}).start();
 
 		SystemUtils.registerVolumeChangeListener(newVal -> {

@@ -1,5 +1,6 @@
 package com.yhc.aospxpert.modpacks.systemui;
 
+import static de.robv.android.xposed.XposedBridge.log;
 import static de.robv.android.xposed.XposedHelpers.callMethod;
 import static de.robv.android.xposed.XposedHelpers.findFieldIfExists;
 import static de.robv.android.xposed.XposedHelpers.getBooleanField;
@@ -56,7 +57,19 @@ public class EasyUnlock extends XposedModPack {
 						}
 						else
 						{
-							callMethod(param.thisObject, "showPrimaryBouncer", true);
+							try { //A13QPR3 - A16: showPrimaryBouncer(boolean scrimmed[, String reason])
+								callMethod(param.thisObject, "showPrimaryBouncer", true);
+							}
+							catch (Throwable ignored)
+							{
+								try { //A16 AOSP: (boolean scrimmed, String reason)
+									callMethod(param.thisObject, "showPrimaryBouncer", true, "AospXpert");
+								}
+								catch (Throwable ignored2)
+								{ //A17 device: (String reason, boolean scrimmed)
+									callMethod(param.thisObject, "showPrimaryBouncer", "AospXpert", true);
+								}
+							}
 						}
 					}
 				});
@@ -99,6 +112,7 @@ public class EasyUnlock extends XposedModPack {
 									View mView = (View) getObjectField(param.thisObject, "mView");
 									int finalUserId = userId;
 									mView.post(() -> {
+										try {
 										try { //13 QPR3
 											callMethod(callMethod(param.thisObject, "getKeyguardSecurityCallback"), "dismiss", finalUserId, getObjectField(param.thisObject, "mSecurityMode"));
 											return;
@@ -109,6 +123,9 @@ public class EasyUnlock extends XposedModPack {
 											callMethod(callMethod(param.thisObject, "getKeyguardSecurityCallback"), "dismiss", finalUserId, true /* sucessful */, getObjectField(param.thisObject, "mSecurityMode"));
 										} catch (Throwable ignored) { //PRE-Pre 13QPR3
 											callMethod(callMethod(param.thisObject, "getKeyguardSecurityCallback"), "dismiss", finalUserId, true /* sucessful */);
+										}
+										} catch (Throwable t) {
+											log(t);
 										}
 									});
 								}

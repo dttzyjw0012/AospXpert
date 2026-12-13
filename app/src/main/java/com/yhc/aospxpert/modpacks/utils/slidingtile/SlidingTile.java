@@ -1,5 +1,6 @@
 package com.yhc.aospxpert.modpacks.utils.slidingtile;
 
+import static de.robv.android.xposed.XposedBridge.log;
 import static android.os.VibrationAttributes.USAGE_TOUCH;
 import static android.os.VibrationEffect.EFFECT_CLICK;
 import static android.service.quicksettings.Tile.STATE_ACTIVE;
@@ -86,8 +87,8 @@ public abstract class SlidingTile extends XposedModPack {
 
 	@Override
 	public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpParam) throws Throwable {
-		ReflectedClass QSTileViewImplClass = ReflectedClass.of("com.android.systemui.qs.tileimpl.QSTileViewImpl");
-		ReflectedClass QSPanelControllerBaseClass = ReflectedClass.of("com.android.systemui.qs.QSPanelControllerBase");
+		ReflectedClass QSTileViewImplClass = ReflectedClass.ofIfPossible("com.android.systemui.qs.tileimpl.QSTileViewImpl");
+		ReflectedClass QSPanelControllerBaseClass = ReflectedClass.ofIfPossible("com.android.systemui.qs.QSPanelControllerBase");
 
 		QSTileViewImplClass.after("onConfigurationChanged").run(param -> {
 			if (weControl(param.thisObject)) {
@@ -212,7 +213,7 @@ public abstract class SlidingTile extends XposedModPack {
 
 		setLevelFor(tileView, getInitialValue());
 
-		if(initialState != STATE_NO_CHANGE)
+		if(initialState != STATE_NO_CHANGE && mLastState != null)
 		{
 			mState = initialState;
 			setObjectField(mLastState, "state", initialState);
@@ -232,6 +233,7 @@ public abstract class SlidingTile extends XposedModPack {
 			@SuppressLint({"DiscouragedApi", "ClickableViewAccessibility"})
 			@Override
 			public boolean onTouch(View view, MotionEvent motionEvent) {
+				try {
 				if(!shallControlTiles())
 					return false;
 
@@ -273,6 +275,10 @@ public abstract class SlidingTile extends XposedModPack {
 					}
 				}
 				return true;
+				} catch (Throwable t) {
+					log(t);
+					return false;
+				}
 			}
 		});
 	}
@@ -287,6 +293,7 @@ public abstract class SlidingTile extends XposedModPack {
 		if(newState != STATE_NO_CHANGE && mState != newState)
 		{
 			mState = newState;
+			if (mLastState == null) return; //no View-based tile seen yet (e.g. Compose QS on A17): nothing to update
 			setObjectField(mLastState, "state", newState);
 			forEachTile(tileView ->
 					callMethod(tileView, "handleStateChanged", mLastState));

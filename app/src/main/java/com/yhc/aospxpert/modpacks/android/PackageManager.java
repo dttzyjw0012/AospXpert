@@ -1,5 +1,6 @@
 package com.yhc.aospxpert.modpacks.android;
 
+import static de.robv.android.xposed.XposedBridge.log;
 import static de.robv.android.xposed.XposedHelpers.callMethod;
 import static de.robv.android.xposed.XposedHelpers.getObjectField;
 import static com.yhc.aospxpert.modpacks.XPrefs.Xprefs;
@@ -49,7 +50,11 @@ public class PackageManager extends XposedModPack {
 				new Timer().schedule(new TimerTask() {
 										 @Override
 										 public void run() {
-											 disablePMMods();
+											 try {
+												 disablePMMods();
+											 } catch (Throwable t) {
+												 log(t);
+											 }
 										 }
 									 },
 						AUTO_DISABLE_MINUTES * 60000);
@@ -74,15 +79,25 @@ public class PackageManager extends XposedModPack {
 			try {
 				ReflectedClass ActivityManagerServiceClass = ReflectedClass.of("com.android.server.am.ActivityManagerService");
 
+				//pre 16: ActivityManagerService.checkBroadcastFromSystem; 16+: moved to BroadcastController
+				ReflectedClass.ReflectionConsumer checkBroadcastFromSystemHook = param -> {
+					try {
+						String action = ((Intent) param.args[0]).getAction();
+
+						if (action != null && action.startsWith(BuildConfig.APPLICATION_ID + ".ACTION")) {
+							param.setResult(null);
+						}
+					} catch (Throwable ignored) {
+					}
+				};
+
 				ActivityManagerServiceClass
 						.before("checkBroadcastFromSystem")
-						.run(param -> {
-							String action = ((Intent) param.args[0]).getAction();
+						.run(checkBroadcastFromSystemHook);
 
-							if (action.startsWith(BuildConfig.APPLICATION_ID + ".ACTION")) {
-								param.setResult(null);
-							}
-						});
+				ReflectedClass.ofIfPossible("com.android.server.am.BroadcastController")
+						.before("checkBroadcastFromSystem")
+						.run(checkBroadcastFromSystemHook);
 
 				//Granting pixel launcher permission to force stop apps
 				ActivityManagerServiceClass

@@ -1,5 +1,6 @@
 package com.yhc.aospxpert.modpacks.utils.batteryStyles;
 
+import static de.robv.android.xposed.XposedBridge.log;
 import static com.yhc.aospxpert.modpacks.systemui.BatteryDataProvider.getCurrentLevel;
 import static com.yhc.aospxpert.modpacks.systemui.BatteryDataProvider.isCharging;
 import static com.yhc.aospxpert.modpacks.systemui.BatteryDataProvider.isFastCharging;
@@ -96,7 +97,11 @@ public class BatteryBarView extends FrameLayout {
 	@Override
 	public void onAttachedToWindow() {
 		super.onAttachedToWindow();
-		refreshLayout();
+		try {
+			refreshLayout();
+		} catch (Throwable t) {
+			log(t);
+		}
 	}
 
 	public void refreshLayout() {
@@ -124,7 +129,11 @@ public class BatteryBarView extends FrameLayout {
 	@Override
 	public void onSizeChanged(int w, int h, int oldw, int oldh) {
 		super.onSizeChanged(w, h, oldw, oldh);
-		refreshLayout();
+		try {
+			refreshLayout();
+		} catch (Throwable t) {
+			log(t);
+		}
 	}
 
 	private void startChargingAnimation() {
@@ -132,8 +141,12 @@ public class BatteryBarView extends FrameLayout {
 			chargingAnimationRunnable = new Runnable() {
 				@Override
 				public void run() {
-					animateChargingIndicator();
-					animationHandler.postDelayed(this, ANIM_DELAY);
+					try {
+						animateChargingIndicator();
+						animationHandler.postDelayed(this, ANIM_DELAY);
+					} catch (Throwable t) {
+						log(t);
+					}
 				}
 			};
 			animationHandler.post(chargingAnimationRunnable);
@@ -224,7 +237,13 @@ public class BatteryBarView extends FrameLayout {
 		refreshLayout();
 
 		BatteryBarView instance = this;
-		BatteryDataProvider.registerInfoCallback(() -> instance.post(instance::refreshLayout));
+		BatteryDataProvider.registerInfoCallback(() -> instance.post(() -> {
+			try {
+				instance.refreshLayout();
+			} catch (Throwable t) {
+				log(t);
+			}
+		}));
 	}
 
 	private void initChargingAnimationView() {

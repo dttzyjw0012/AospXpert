@@ -1,3 +1,15 @@
+## Android 17 port (unofficial)
+
+This is an unofficial port of [AospXpert](https://github.com/dttzyjw0012/AospXpert) (canary 428) to Android 17, **provided as-is**.
+
+- Tested only on a Motorola Edge 50 Ultra (`ctwo`) running stock Motorola Android 17, with Magisk + Vector (LSPosed fork). Other Android 17 ROMs may work where they keep the AOSP "classic" Compose quick settings; Pixel-style scene-container shades are not covered. Android 13–16 are not supported by this port; use [upstream AospXpert](https://github.com/dttzyjw0012/AospXpert) there.
+- Highlights: hooks updated to Android 17 SystemUI/framework; Compose quick settings support (columns/rows, brightness slider on QQS, slider at bottom, hide slider, applied instantly); custom battery styles and hidden icons in the status bar and the expanded-shade header; root access for the app under Android 17's `priv_app_36` SELinux domain; many crash fixes.
+- Install: flash the zip in Magisk and reboot. Switching from an upstream (or differently signed) AospXpert needs the old module removed first; export your settings beforehand.
+- The in-app updater still checks upstream, but installing from it is disabled in this build (it would replace the port).
+- License: GPL-3.0, like upstream. Changes are listed in [A17PortChangelog.md](A17PortChangelog.md).
+
+<hr>
+
 [//]: # (### For Pixel Stock Android 12 and 13 &#40;Up to Nov 2022 - AOSP 13R8&#41;:  )
 
 [//]: # ([![Latest Release for A12 & A13 up to Nov 2022]&#40;https://img.shields.io/badge/Download-v2.4.1-blue&#41;]&#40;https://github.com/siavash79/AospXpert/releases/tag/v2.4.1&#41;  )

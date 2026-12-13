@@ -1,5 +1,6 @@
 package com.yhc.aospxpert.modpacks.utils;
 
+import static de.robv.android.xposed.XposedBridge.log;
 import static com.yhc.aospxpert.modpacks.utils.toolkit.OverlayTools.getActiveOverlays;
 import static com.yhc.aospxpert.modpacks.utils.toolkit.OverlayTools.setOverlay;
 
@@ -86,6 +87,7 @@ public class Overlays {
 
 	private void setAllInternal(boolean force) {
 		XPLauncher.enqueueProxyCommand(proxy -> new Thread(() -> {
+			try {
 			if (prefs == null) {
 				prefs = XPrefs.Xprefs;
 			}
@@ -119,15 +121,22 @@ public class Overlays {
 					}
 				}
 			}
+			} catch (Throwable t) {
+				log(t);
+			}
 		}).start());
 	}
 
 	class overlayStartupThread extends Thread {
 		@Override
 		public void run() {
+			try {
 			for (int i = 0; i < 2; i++) {
 				setAllInternal(false);
 				SystemUtils.threadSleep(20000);//wait some seconds in case any other mod plays with us at system startup, and apply again in background
+			}
+			} catch (Throwable t) {
+				log(t);
 			}
 		}
 	}

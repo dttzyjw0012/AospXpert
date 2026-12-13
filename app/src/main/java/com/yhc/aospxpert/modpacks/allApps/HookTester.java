@@ -1,5 +1,6 @@
 package com.yhc.aospxpert.modpacks.allApps;
 
+import static de.robv.android.xposed.XposedBridge.log;
 import static com.yhc.aospxpert.modpacks.Constants.*;
 
 import android.content.BroadcastReceiver;
@@ -25,6 +26,7 @@ public class HookTester extends XposedModPack {
 			@Override
 			public void onReceive(Context context, Intent intent) {
 				new Thread(() -> {
+					try {
 					Intent broadcast = new Intent(ACTION_XPOSED_CONFIRMED);
 
 					broadcast.putExtra("packageName", lpParam.packageName);
@@ -32,6 +34,9 @@ public class HookTester extends XposedModPack {
 					broadcast.setPackage(BuildConfig.APPLICATION_ID);
 
 					mContext.sendBroadcast(broadcast);
+					} catch (Throwable t) {
+						log(t);
+					}
 				}).start();
 			}
 		};

@@ -12,6 +12,7 @@ import android.view.View;
 import android.view.ViewGroup;
 
 import de.robv.android.xposed.XC_MethodHook;
+import de.robv.android.xposed.XposedHelpers;
 
 public class NotificationIconContainerOverride {
 	public static final int STATE_ICON = 0;
@@ -45,7 +46,8 @@ public class NotificationIconContainerOverride {
 				xTranslationField = (findFieldIfExists(iconState.getClass().getSuperclass(), "mXTranslation") == null)
 						? "xTranslation"
 						: "mXTranslation";
-					xTranslationFieldType = iconState.getClass().getField(xTranslationField).getType();
+				//field may be non-public (getField only sees public ones)
+				xTranslationFieldType = XposedHelpers.findField(iconState.getClass(), xTranslationField).getType();
 
 			}
 
@@ -58,7 +60,7 @@ public class NotificationIconContainerOverride {
 			if (getObjectField(thisObject, "mFirstVisibleIconState") == null) {
 				setObjectField(thisObject, "mFirstVisibleIconState", iconState);
 			}
-			int mSpeedBumpIndex = getIntField(thisObject, "mSpeedBumpIndex");
+			int mSpeedBumpIndex = getIntFieldOrDefault(thisObject, "mSpeedBumpIndex", -1); //removed in A17
 
 			int maxIcons = LEGACY_MAX_ICONS; //legacy versions
 			try { //viewmodel versions of the class
@@ -78,9 +80,13 @@ public class NotificationIconContainerOverride {
 			}
 			catch (Throwable ignored) //A15 Beta 2
 			{
-				drawingScale = getBooleanField(thisObject, "mUseIncreasedIconScale") && view.getClass().getName().endsWith("StatusBarIconView")
-						? getIconScaleIncreased(view)
-						: 1f;
+				try {
+					drawingScale = getBooleanField(thisObject, "mUseIncreasedIconScale") && view.getClass().getName().endsWith("StatusBarIconView")
+							? getIconScaleIncreased(view)
+							: 1f;
+				} catch (Throwable ignored2) {
+					drawingScale = 1f;
+				}
 			}
 
 			setObjectField(iconState, "visibleState", getBooleanField(iconState, "hidden")
@@ -140,6 +146,10 @@ public class NotificationIconContainerOverride {
 
 			setObjectField(thisObject, "mFirstVisibleIconState", callMethod(mIconStates, "get", thisObject.getChildAt(0)));
 		}
+		//A16+/A17 keep the overflow state in fields that other methods read
+		setFieldIfExists(thisObject, "mFirstOverflowIndex", firstOverflowIndex);
+		setFieldIfExists(thisObject, "mIsShowingOverflowDot", mNumDots > 0);
+
 		if ((boolean) callMethod(thisObject, "isLayoutRtl")) {
 			for (int i = 0; i < childCount; i++) {
 				View view = thisObject.getChildAt(i);
@@ -151,7 +161,10 @@ public class NotificationIconContainerOverride {
 				setObjectField(iconState, xTranslationField, thisObject.getWidth() - xTranslation - view.getWidth());
 			}
 		}
-		Object mIsolatedIcon = getObjectField(thisObject, "mIsolatedIcon");
+		//isolated icon fields are gone on A17
+		Object mIsolatedIcon = findFieldIfExists(thisObject.getClass(), "mIsolatedIcon") != null
+				? getObjectField(thisObject, "mIsolatedIcon")
+				: null;
 		if (mIsolatedIcon != null) {
 			Object iconState = callMethod(mIconStates, "get", mIsolatedIcon);
 			if (iconState != null) {
@@ -192,7 +205,30 @@ public class NotificationIconContainerOverride {
 		return mActualPaddingEnd;
 	}
 
+	private static void setFieldIfExists(Object obj, String fieldName, Object value) {
+		try {
+			if (findFieldIfExists(obj.getClass(), fieldName) != null) {
+				setObjectField(obj, fieldName, value);
+			}
+		} catch (Throwable ignored) {
+		}
+	}
+
+	private static int getIntFieldOrDefault(Object obj, String fieldName, int defaultValue) {
+		try {
+			return findFieldIfExists(obj.getClass(), fieldName) != null
+					? getIntField(obj, fieldName)
+					: defaultValue;
+		} catch (Throwable ignored) {
+			return defaultValue;
+		}
+	}
+
 	private static float getIconScaleIncreased(View v) {
+		try { //A17 exposes it as a method
+			return (float) callMethod(v, "getIconScaleIncreased");
+		} catch (Throwable ignored) {
+		}
 		return (float) getIntField(v, "mStatusBarIconDrawingSizeIncreased") / getIntField(v, "mStatusBarIconDrawingSize");
 	}
 }

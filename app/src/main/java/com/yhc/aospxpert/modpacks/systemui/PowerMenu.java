@@ -1,5 +1,6 @@
 package com.yhc.aospxpert.modpacks.systemui;
 
+import static de.robv.android.xposed.XposedBridge.log;
 import static android.graphics.Color.BLACK;
 import static de.robv.android.xposed.XposedHelpers.getObjectField;
 import static de.robv.android.xposed.XposedHelpers.setObjectField;
@@ -186,7 +187,11 @@ public class PowerMenu extends XposedModPack {
 					return create(parent, layoutInflater, res);
 
 				case "onPress": //main action
-					onPress();
+					try {
+						onPress();
+					} catch (Throwable t) {
+						log(t);
+					}
 					return null;
 				case "onLongPress": //result: if longpress is handled by us
 					return onLongPress();

@@ -1,5 +1,6 @@
 package com.yhc.aospxpert.modpacks.systemui;
 
+import static de.robv.android.xposed.XposedBridge.log;
 import static de.robv.android.xposed.XposedHelpers.callMethod;
 import static de.robv.android.xposed.XposedHelpers.getObjectField;
 import static com.yhc.aospxpert.modpacks.XPrefs.Xprefs;
@@ -15,6 +16,7 @@ import android.widget.FrameLayout;
 import androidx.core.content.res.ResourcesCompat;
 
 import java.util.Collection;
+import java.util.regex.Pattern;
 
 import de.robv.android.xposed.callbacks.XC_LoadPackage;
 import com.yhc.aospxpert.R;
@@ -109,7 +111,13 @@ public class NotificationExpander extends XposedModPack {
 					layoutParams.gravity = Gravity.START | Gravity.BOTTOM;
 					ExpandBtn.setLayoutParams(layoutParams);
 
-					ExpandBtn.setOnClickListener(v -> expandAll(true));
+					ExpandBtn.setOnClickListener(v -> {
+						try {
+							expandAll(true);
+						} catch (Throwable t) {
+							log(t);
+						}
+					});
 
 					CollapseBtn = (Button) FooterViewButtonClass.getClazz().getConstructor(Context.class).newInstance(mContext);
 					BtnLayout.addView(CollapseBtn);
@@ -118,15 +126,21 @@ public class NotificationExpander extends XposedModPack {
 					lpc.gravity = Gravity.END | Gravity.BOTTOM;
 					CollapseBtn.setLayoutParams(lpc);
 
-					CollapseBtn.setOnClickListener(v -> expandAll(false));
+					CollapseBtn.setOnClickListener(v -> {
+						try {
+							expandAll(false);
+						} catch (Throwable t) {
+							log(t);
+						}
+					});
 
 					updateFooterBtn();
 					FooterView.addView(BtnLayout);
 				});
 
 		//theme changed
-		FooterViewClass
-				.after("updateColors")
+		FooterViewClass //A17 (R8): updateColors$2$1
+				.after(Pattern.compile("updateColors(\\$.*)?"))
 				.run(param -> updateFooterBtn());
 
 		//grab notification container manager

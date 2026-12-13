@@ -57,30 +57,42 @@ public class BatteryDataProvider extends XposedModPack {
 	@Override
 	public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpParam) throws Throwable {
 		XC_InitPackageResources.InitPackageResourcesParam resparam = ResourceManager.resparams.get(lpParam.packageName);
-		ReflectedClass BatteryStatusClass = ReflectedClass.of("com.android.settingslib.fuelgauge.BatteryStatus");
-		ReflectedClass BatteryControllerImplClass = ReflectedClass.of("com.android.systemui.statusbar.policy.BatteryControllerImpl");
+		ReflectedClass BatteryStatusClass = ReflectedClass.ofIfPossible("com.android.settingslib.fuelgauge.BatteryStatus");
+		ReflectedClass BatteryControllerImplClass = ReflectedClass.ofIfPossible("com.android.systemui.statusbar.policy.BatteryControllerImpl");
 
-		final int slowThreshold = resparam.res.getIdentifier(
-				"config_chargingSlowlyThreshold", "values", "com.android.settingslib");
-		final int fastThreshold = resparam.res.getIdentifier(
-				"config_chargingFastThreshold", "values", "com.android.settingslib");
+		//settingslib is linked into SystemUI, so its integers (µW, like maxChargingWattage) live in SystemUI's package
+		//(aapt2-checked on A17). Fallbacks are the AOSP defaults.
+		int slowThresholdTemp = 5000000, fastThresholdTemp = 7500000;
+		try {
+			android.content.res.Resources res = resparam != null ? resparam.res : mContext.getResources();
+			int slowId = res.getIdentifier("config_chargingSlowlyThreshold", "integer", lpParam.packageName);
+			int fastId = res.getIdentifier("config_chargingFastThreshold", "integer", lpParam.packageName);
+			if (slowId != 0) slowThresholdTemp = res.getInteger(slowId);
+			if (fastId != 0) fastThresholdTemp = res.getInteger(fastId);
+		} catch (Throwable ignored) {
+		}
+		final int slowThreshold = slowThresholdTemp;
+		final int fastThreshold = fastThresholdTemp;
 
 		//once an intent is received, it's either battery level change, powersave change, or demo mode. we don't expect demo
 		// intents normally. So it's safe to assume we'll need to update battery anyway
 		BatteryControllerImplClass
 				.after("onReceive")
 				.run(param -> {
-					mCurrentLevel = getIntField(param.thisObject, "mLevel");
-					mCharging = getBooleanField(param.thisObject, "mPluggedIn")
-							|| getBooleanField(param.thisObject, "mCharging")
-							|| getBooleanField(param.thisObject, "mWirelessCharging");
-					mPowerSave = getBooleanField(param.thisObject, "mPowerSave");
-
 					try {
-						mIsBatteryDefender = getBooleanField(param.thisObject, "mIsBatteryDefender");
-					}
-					catch (Throwable ignored) { //older versions of Android don't have defender
-						mIsBatteryDefender = false;
+						mCurrentLevel = getIntField(param.thisObject, "mLevel");
+						mCharging = getBooleanField(param.thisObject, "mPluggedIn")
+								|| getBooleanField(param.thisObject, "mCharging")
+								|| getBooleanField(param.thisObject, "mWirelessCharging");
+						mPowerSave = getBooleanField(param.thisObject, "mPowerSave");
+
+						try {
+							mIsBatteryDefender = getBooleanField(param.thisObject, "mIsBatteryDefender");
+						}
+						catch (Throwable ignored) { //older versions of Android don't have defender
+							mIsBatteryDefender = false;
+						}
+					} catch (Throwable ignored) {
 					}
 
 					fireBatteryInfoChanged();
@@ -89,14 +101,17 @@ public class BatteryDataProvider extends XposedModPack {
 		BatteryStatusClass
 				.afterConstruction()
 				.run(param -> {
-					mMaxChargingWattage = (int) getObjectField(param.thisObject, "maxChargingWattage");
-					mIsFastCharging = (mMaxChargingWattage <= 0 ? CHARGING_UNKNOWN :
-							mMaxChargingWattage < slowThreshold ? CHARGING_SLOWLY :
-							mMaxChargingWattage > fastThreshold ? CHARGING_FAST :
-									CHARGING_REGULAR) == (CHARGING_FAST);
+					try {
+						mMaxChargingWattage = (int) getObjectField(param.thisObject, "maxChargingWattage");
+						mIsFastCharging = (mMaxChargingWattage <= 0 ? CHARGING_UNKNOWN :
+								mMaxChargingWattage < slowThreshold ? CHARGING_SLOWLY :
+								mMaxChargingWattage > fastThreshold ? CHARGING_FAST :
+										CHARGING_REGULAR) == (CHARGING_FAST);
 
-					if (param.args.length > 0 && (param.args[0] instanceof Intent)) {
-						onBatteryStatusChanged((int) getObjectField(param.thisObject, "status"), (Intent) param.args[0]);
+						if (param.args.length > 0 && (param.args[0] instanceof Intent)) {
+							onBatteryStatusChanged((int) getObjectField(param.thisObject, "status"), (Intent) param.args[0]);
+						}
+					} catch (Throwable ignored) {
 					}
 				});
 	}

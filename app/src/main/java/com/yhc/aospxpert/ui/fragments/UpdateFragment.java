@@ -75,6 +75,8 @@ public class UpdateFragment extends BaseFragment {
 	DownloadManager downloadManager;
 	long downloadID = 0; //from download manager
 	static boolean canaryUpdate = BuildConfig.VERSION_NAME.toLowerCase().contains("canary");
+	//A17 port builds: the upstream feeds would replace the port (stable is always flashable), so never install from them
+	static final boolean PORT_BUILD = BuildConfig.VERSION_NAME.startsWith("a17port");
 	HashMap<String, Object> latestVersion = null;
 	private String downloadedFilePath;
 	private static final String updateDir = String.format("%s/%s", MAGISK_UPDATE_DIR, MOD_NAME);
@@ -276,6 +278,7 @@ public class UpdateFragment extends BaseFragment {
 							}
 						} catch (Exception ignored) {
 						}
+						if (PORT_BUILD && !rebootPending) enable = false;
 						view.findViewById(R.id.updateBtn).setEnabled(enable);
 						((Button) view.findViewById(R.id.updateBtn)).setText(BtnText);
 					});
@@ -290,7 +293,7 @@ public class UpdateFragment extends BaseFragment {
 		binding.updateBtn.setOnClickListener(view1 -> {
 			if (rebootPending) {
 				AppUtils.restart("system");
-			} else {
+			} else if (!PORT_BUILD) {
 				String zipURL = (String) latestVersion.get("zipUrl_Xposed");
 				if (zipURL == null) zipURL = (String) latestVersion.get("zipUrl");
 

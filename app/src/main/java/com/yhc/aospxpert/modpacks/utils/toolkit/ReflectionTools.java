@@ -92,7 +92,13 @@ public class ReflectionTools {
 			try
 			{
 				Thread.sleep(delay);
-				viewObject.post(runnable);
+				viewObject.post(() -> {
+					try { //runs on the main looper outside any hook
+						runnable.run();
+					} catch (Throwable t) {
+						de.robv.android.xposed.XposedBridge.log(t);
+					}
+				});
 			}
 			catch (Throwable ignored)
 			{}

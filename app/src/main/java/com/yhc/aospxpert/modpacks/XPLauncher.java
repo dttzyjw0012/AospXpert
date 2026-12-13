@@ -39,7 +39,8 @@ public class XPLauncher implements ServiceConnection {
 	public static boolean isChildProcess = false;
 	public static String processName = "";
 
-	public static ArrayList<XposedModPack> runningMods = new ArrayList<>();
+	//copy-on-write: XPrefs.loadEverything iterates this from a prefs listener while modpacks may still be registering
+	public static final java.util.List<XposedModPack> runningMods = new java.util.concurrent.CopyOnWriteArrayList<>();
 	public Context mContext = null;
 	@SuppressLint("StaticFieldLeak")
 	static XPLauncher instance;
@@ -165,6 +166,7 @@ public class XPLauncher implements ServiceConnection {
 
 	private void forceConnectRootService() {
 		new Thread(() -> {
+			try {
 			while (SystemUtils.UserManager() == null
 					|| !SystemUtils.UserManager().isUserUnlocked()) //device is still CE encrypted
 			{
@@ -175,6 +177,9 @@ public class XPLauncher implements ServiceConnection {
 			while (rootProxyIPC == null) {
 				connectRootService();
 				SystemUtils.threadSleep(5000);
+			}
+			} catch (Throwable t) {
+				log(t);
 			}
 		}).start();
 	}

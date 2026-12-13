@@ -86,8 +86,12 @@ public class StringFormatter {
 	}
 
 	private void informCallbacks() {
-		for (FormattedStringCallback callback : callbacks) {
-			callback.onRefreshNeeded();
+		for (FormattedStringCallback callback : callbacks) { //invoked from timers, alarms and network callbacks outside any hook
+			try {
+				callback.onRefreshNeeded();
+			} catch (Throwable t) {
+				log(t);
+			}
 		}
 	}
 

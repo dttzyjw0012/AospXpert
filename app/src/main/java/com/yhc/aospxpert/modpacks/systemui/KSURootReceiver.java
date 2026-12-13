@@ -1,5 +1,7 @@
 package com.yhc.aospxpert.modpacks.systemui;
 
+import static de.robv.android.xposed.XposedBridge.log;
+
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
@@ -26,7 +28,11 @@ public class KSURootReceiver extends XposedModPack {
 		BroadcastReceiver broadcastReceiver = new BroadcastReceiver() {
 			@Override
 			public void onReceive(Context context, Intent intent) {
-				AppUtils.runKSURootActivity(mContext, false);
+				try {
+					AppUtils.runKSURootActivity(mContext, false);
+				} catch (Throwable t) {
+					log(t);
+				}
 			}
 		};
 

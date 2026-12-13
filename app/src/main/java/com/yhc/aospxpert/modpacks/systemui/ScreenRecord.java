@@ -37,7 +37,8 @@ public class ScreenRecord extends XposedModPack {
 				.before("createVirtualDisplay")
 				.run(param -> {
 					if(InsecureScreenRecord
-							&& ((Method) param.method).getParameterCount() == 8)
+							&& ((Method) param.method).getParameterCount() == 8
+							&& param.args[4] instanceof Integer) //skip the (..., boolean isPublic, ...) overload
 					{
 						int flags = (int) param.args[4];
 						flags |= DisplayManager.VIRTUAL_DISPLAY_FLAG_SECURE;

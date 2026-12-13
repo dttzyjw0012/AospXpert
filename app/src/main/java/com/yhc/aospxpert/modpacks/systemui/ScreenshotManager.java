@@ -2,11 +2,13 @@ package com.yhc.aospxpert.modpacks.systemui;
 
 import static de.robv.android.xposed.XposedHelpers.findFieldIfExists;
 import static de.robv.android.xposed.XposedHelpers.getObjectField;
+import static de.robv.android.xposed.XposedHelpers.setIntField;
 import static de.robv.android.xposed.XposedHelpers.setObjectField;
 import static com.yhc.aospxpert.modpacks.XPrefs.Xprefs;
 
 import android.content.Context;
 import android.media.MediaPlayer;
+import android.os.Build;
 import android.os.UserManager;
 
 import java.util.Collection;
@@ -29,6 +31,7 @@ import com.yhc.aospxpert.modpacks.utils.toolkit.ReflectedClass;
 public class ScreenshotManager extends XposedModPack {
 	private static final String listenPackage = Constants.SYSTEM_UI_PACKAGE;
 
+	private static final int SECURE_CONTENT_POLICY_CAPTURE = 1;
 	private static boolean disableScreenshotSound = false;
 	private boolean ScreenshotChordInsecure = false;
 
@@ -49,15 +52,21 @@ public class ScreenshotManager extends XposedModPack {
 
 		ReflectedClass ScreenshotControllerClass = ReflectedClass.ofIfPossible("com.android.systemui.screenshot.ScreenshotController");
 
-		ReflectedClass CaptureArgsClass = ReflectedClass.ofIfPossible("android.window.ScreenCapture.CaptureArgs"); //A14
+		ReflectedClass CaptureArgsClass = ReflectedClass.ofIfPossible("android.window.ScreenCaptureInternal$CaptureArgs"); //A17
 		if(CaptureArgsClass.getClazz() == null)
 		{
-			CaptureArgsClass = ReflectedClass.of("android.view.SurfaceControl$DisplayCaptureArgs"); //A13
+			CaptureArgsClass = ReflectedClass.ofIfPossible("android.window.ScreenCapture$CaptureArgs"); //A14 - A16
+		}
+		if(CaptureArgsClass.getClazz() == null)
+		{
+			CaptureArgsClass = ReflectedClass.ofIfPossible("android.view.SurfaceControl$DisplayCaptureArgs"); //A13
 		}
 
-		ReflectedClass.of(UserManager.class)
-				.before("getUserInfo")
-				.run(param -> param.args[0] = 0);
+		if(Build.VERSION.SDK_INT < 37) { //breaks screenshots on A17 (reported upstream)
+			ReflectedClass.of(UserManager.class)
+					.before("getUserInfo")
+					.run(param -> param.args[0] = 0);
+		}
 
 		ReflectedClass ScreenshotPolicyImplClass = ReflectedClass.ofIfPossible("com.android.systemui.screenshot.ScreenshotPolicyImpl");
 
@@ -74,7 +83,12 @@ public class ScreenshotManager extends XposedModPack {
 				.afterConstruction()
 				.run(param -> {
 					if(ScreenshotChordInsecure) {
-						setObjectField(param.thisObject, "mCaptureSecureLayers", true);
+						try { //A17: int policy, ScreenCapture.ScreenCaptureParams.SECURE_CONTENT_POLICY_CAPTURE
+							setIntField(param.thisObject, "mSecureContentPolicy", SECURE_CONTENT_POLICY_CAPTURE);
+						}
+						catch (Throwable ignored) { //A16-
+							setObjectField(param.thisObject, "mCaptureSecureLayers", true);
+						}
 					}
 				});
 
@@ -115,6 +129,17 @@ public class ScreenshotManager extends XposedModPack {
 
 	private static boolean isHookedToPlayScreenshotSoundAsync() {
 		ReflectedClass ScreenshotSoundControllerImplClass = ReflectedClass.ofIfPossible("com.android.systemui.screenshot.ScreenshotSoundControllerImpl");
+
+		//A17 (also present since A15QPR2): skip the play request itself instead of starving its coroutine dispatcher
+		if(!ScreenshotSoundControllerImplClass
+				.before("playScreenshotSoundAsync")
+				.run(param -> {
+					if(disableScreenshotSound)
+						param.setResult(null);
+				}).isEmpty())
+		{
+			return true;
+		}
 
 		return !ScreenshotSoundControllerImplClass
 				.beforeConstruction()

@@ -30,6 +30,7 @@ import android.widget.TextView;
 import androidx.annotation.ColorInt;
 import androidx.annotation.Nullable;
 
+import java.lang.reflect.Method;
 import java.lang.reflect.Parameter;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -64,6 +65,7 @@ public class ThemeManager_14 extends XposedModPack {
 	private final ArrayList<Object> ModernShadeCarrierGroupMobileViews = new ArrayList<>();
 	private static final int PM_LITE_BACKGROUND_CODE = 1;
 	private ColorStateList mDefaultLabelActiveColor, mDefaultLabelInactiveColor;
+	private boolean colorAttrHooked = false; //compose ColorKt#colorAttr available (A14-16). Inlined by R8 on A17
 
 	public ThemeManager_14(Context context) {
 		super(context);
@@ -109,27 +111,28 @@ public class ThemeManager_14 extends XposedModPack {
 		if (!lightQSHeaderEnabled)
 			return; //light QS header pref update needs a systemui restart. so there's no point to load these if not enabled
 
-		ReflectedClass QSTileViewImplClass = ReflectedClass.of("com.android.systemui.qs.tileimpl.QSTileViewImpl");
-		ReflectedClass ScrimControllerClass = ReflectedClass.of("com.android.systemui.statusbar.phone.ScrimController");
-		ReflectedClass QSPanelControllerClass = ReflectedClass.of("com.android.systemui.qs.QSPanelController");
-		ReflectedClass ScrimStateEnum = ReflectedClass.of("com.android.systemui.statusbar.phone.ScrimState");
-		ReflectedClass QSIconViewImplClass = ReflectedClass.of("com.android.systemui.qs.tileimpl.QSIconViewImpl");
-		ReflectedClass CentralSurfacesImplClass = ReflectedClass.of("com.android.systemui.statusbar.phone.CentralSurfacesImpl");
-		ReflectedClass GlobalActionsDialogLiteSinglePressActionClass = ReflectedClass.of("com.android.systemui.globalactions.GlobalActionsDialogLite$SinglePressAction");
-		ReflectedClass GlobalActionsDialogLiteEmergencyActionClass = ReflectedClass.of("com.android.systemui.globalactions.GlobalActionsDialogLite$EmergencyAction");
-		ReflectedClass GlobalActionsLayoutLiteClass = ReflectedClass.of("com.android.systemui.globalactions.GlobalActionsLayoutLite");
-		ReflectedClass QSFooterViewClass = ReflectedClass.of("com.android.systemui.qs.QSFooterView");
-		ReflectedClass BrightnessSliderViewClass = ReflectedClass.of("com.android.systemui.settings.brightness.BrightnessSliderView");
-		ReflectedClass ShadeCarrierClass = ReflectedClass.of("com.android.systemui.shade.carrier.ShadeCarrier");
-		ReflectedClass QSCustomizerClass = ReflectedClass.of("com.android.systemui.qs.customize.QSCustomizer");
-		ReflectedClass BatteryStatusChipClass = ReflectedClass.of("com.android.systemui.statusbar.BatteryStatusChip");
-		ReflectedClass QSContainerImplClass = ReflectedClass.of("com.android.systemui.qs.QSContainerImpl");
+		//every lookup is tolerant: A17 removed several of these (e.g. BatteryStatusChip) and a throw here would skip all theming
+		ReflectedClass QSTileViewImplClass = ReflectedClass.ofIfPossible("com.android.systemui.qs.tileimpl.QSTileViewImpl");
+		ReflectedClass ScrimControllerClass = ReflectedClass.ofIfPossible("com.android.systemui.statusbar.phone.ScrimController");
+		ReflectedClass QSPanelControllerClass = ReflectedClass.ofIfPossible("com.android.systemui.qs.QSPanelController");
+		ReflectedClass ScrimStateEnum = ReflectedClass.ofIfPossible("com.android.systemui.statusbar.phone.ScrimState");
+		ReflectedClass QSIconViewImplClass = ReflectedClass.ofIfPossible("com.android.systemui.qs.tileimpl.QSIconViewImpl");
+		ReflectedClass CentralSurfacesImplClass = ReflectedClass.ofIfPossible("com.android.systemui.statusbar.phone.CentralSurfacesImpl");
+		ReflectedClass GlobalActionsDialogLiteSinglePressActionClass = ReflectedClass.ofIfPossible("com.android.systemui.globalactions.GlobalActionsDialogLite$SinglePressAction");
+		ReflectedClass GlobalActionsDialogLiteEmergencyActionClass = ReflectedClass.ofIfPossible("com.android.systemui.globalactions.GlobalActionsDialogLite$EmergencyAction");
+		ReflectedClass GlobalActionsLayoutLiteClass = ReflectedClass.ofIfPossible("com.android.systemui.globalactions.GlobalActionsLayoutLite");
+		ReflectedClass QSFooterViewClass = ReflectedClass.ofIfPossible("com.android.systemui.qs.QSFooterView");
+		ReflectedClass BrightnessSliderViewClass = ReflectedClass.ofIfPossible("com.android.systemui.settings.brightness.BrightnessSliderView");
+		ReflectedClass ShadeCarrierClass = ReflectedClass.ofIfPossible("com.android.systemui.shade.carrier.ShadeCarrier");
+		ReflectedClass QSCustomizerClass = ReflectedClass.ofIfPossible("com.android.systemui.qs.customize.QSCustomizer");
+		ReflectedClass BatteryStatusChipClass = ReflectedClass.ofIfPossible("com.android.systemui.statusbar.BatteryStatusChip");
+		ReflectedClass QSContainerImplClass = ReflectedClass.ofIfPossible("com.android.systemui.qs.QSContainerImpl");
 		ReflectedClass ShadeHeaderControllerClass = ReflectedClass.ofIfPossible("com.android.systemui.shade.ShadeHeaderController");
 
 		try { //A15 early implementation of QS Footer actions - doesn't seem to be leading to final A15 release
-			ReflectedClass FooterActionsViewBinderClass = ReflectedClass.of("com.android.systemui.qs.footer.ui.binder.FooterActionsViewBinder");
-			ReflectedClass TextButtonViewHolderClass = ReflectedClass.of("com.android.systemui.qs.footer.ui.binder.TextButtonViewHolder");
-			ReflectedClass NumberButtonViewHolderClass = ReflectedClass.of("com.android.systemui.qs.footer.ui.binder.NumberButtonViewHolder");
+			ReflectedClass FooterActionsViewBinderClass = ReflectedClass.ofIfPossible("com.android.systemui.qs.footer.ui.binder.FooterActionsViewBinder");
+			ReflectedClass TextButtonViewHolderClass = ReflectedClass.ofIfPossible("com.android.systemui.qs.footer.ui.binder.TextButtonViewHolder");
+			ReflectedClass NumberButtonViewHolderClass = ReflectedClass.ofIfPossible("com.android.systemui.qs.footer.ui.binder.NumberButtonViewHolder");
 
 			NumberButtonViewHolderClass
 					.afterConstruction()
@@ -180,20 +183,66 @@ public class ThemeManager_14 extends XposedModPack {
 		}
 
 		try { //A14 Compose implementation of QS Footer actions
-			ReflectedClass FooterActionsButtonViewModelClass = ReflectedClass.of("com.android.systemui.qs.footer.ui.viewmodel.FooterActionsButtonViewModel");
-			ReflectedClass FooterActionsViewModelClass = ReflectedClass.of("com.android.systemui.qs.footer.ui.viewmodel.FooterActionsViewModel");
+			ReflectedClass FooterActionsButtonViewModelClass = ReflectedClass.ofIfPossible("com.android.systemui.qs.footer.ui.viewmodel.FooterActionsButtonViewModel");
+			ReflectedClass FooterActionsViewModelClass = ReflectedClass.ofIfPossible("com.android.systemui.qs.footer.ui.viewmodel.FooterActionsViewModel");
+			ReflectedClass FooterActionsViewModelKtClass = ReflectedClass.ofIfPossible("com.android.systemui.qs.footer.ui.viewmodel.FooterActionsViewModelKt");
 //			ReflectedClass FooterActionsKtClass = ReflectedClass.of("com.android.systemui.qs.footer.ui.compose.FooterActionsKt");
-			ReflectedClass ThemeColorKtClass = ReflectedClass.of("com.android.compose.theme.ColorKt");
-			ReflectedClass ExpandableControllerImplClass = ReflectedClass.of("com.android.compose.animation.ExpandableControllerImpl");
+			ReflectedClass ThemeColorKtClass = ReflectedClass.ofIfPossible("com.android.compose.theme.ColorKt");
+			ReflectedClass ExpandableControllerImplClass = ReflectedClass.ofIfPossible("com.android.compose.animation.ExpandableControllerImpl");
 
+			//colorAttr is fully inlined by R8 on A17 (ColorKt has no methods). Without it, the background "code" trick must not be used
+			try {
+				Method colorAttrMethod = ThemeColorKtClass.getClazz() == null
+						? null
+						: ReflectedMethod.findMethod(ThemeColorKtClass.getClazz(), "colorAttr");
 
-			FooterActionsButtonViewModelClass
+				if (colorAttrMethod != null) {
+					Parameter[] colorAttrsParams = colorAttrMethod.getParameters();
+					int residIndex = IntStream.range(0, colorAttrsParams.length).filter(i -> (colorAttrsParams[i].getType().equals(int.class))).findFirst().orElse(0);
+
+					colorAttrHooked = !ThemeColorKtClass
+							.before("colorAttr")
+							.run(param -> {
+								if (isDark) return;
+
+								int code = (int) param.args[residIndex];
+
+								int result = 0;
+
+								if (code == PM_LITE_BACKGROUND_CODE) {
+									result = colorActive;
+								} else {
+									try {
+										//numberbutton text
+										result = switch (mContext.getResources().getResourceName(code).split("/")[1]) {
+											case "underSurface",
+												 "onShadeActive",
+												 "shadeInactive" -> colorInactive; //button backgrounds
+											case "onShadeInactiveVariant" -> BLACK;
+											default -> result;
+										};
+									} catch (Throwable ignored) {
+									}
+								}
+
+								if (result != 0) {
+									ReflectedClass GraphicsColorKtClass = ReflectedClass.of("androidx.compose.ui.graphics.ColorKt");
+									param.setResult(GraphicsColorKtClass.callStaticMethod("Color", result));
+								}
+							}).isEmpty();
+				}
+			} catch (Throwable ignored) {
+			}
+
+			FooterActionsButtonViewModelClass //on A17 this is a sealed interface: no constructors, no-op
 					.afterConstruction()
 					.run(param -> { //A16 power button
 						Resources res = mContext.getResources();
 						if(getIntField(param.thisObject, "id") == res.getIdentifier("pm_lite", "id", mContext.getPackageName()))
 						{
-							setObjectField(param.thisObject, "backgroundColor", PM_LITE_BACKGROUND_CODE);
+							if (colorAttrHooked) {
+								setObjectField(param.thisObject, "backgroundColor", PM_LITE_BACKGROUND_CODE);
+							}
 							setObjectField(param.thisObject, "iconTint", colorInactive);
 						}
 					});
@@ -201,99 +250,63 @@ public class ThemeManager_14 extends XposedModPack {
 			ExpandableControllerImplClass
 					.beforeConstruction()
 					.run(param -> {
-						if (!isDark) {
+						if (!isDark && param.args.length > 1 && param.args[1] instanceof Long) { //contentColor (packed compose Color)
 							ReflectedClass GraphicsColorKtClass = ReflectedClass.of("androidx.compose.ui.graphics.ColorKt");
 							param.args[1] = GraphicsColorKtClass.callStaticMethod("Color", BLACK);
 						}
 					});
 
-			Parameter[] colorAttrsParams = ReflectedMethod.findMethod(ThemeColorKtClass.getClazz(), "colorAttr").getParameters();
-			int residIndex = IntStream.range(0, colorAttrsParams.length).filter(i -> (colorAttrsParams[i].getType().equals(int.class))).findFirst().orElse(0);
-
-			ThemeColorKtClass
-					.before("colorAttr")
-					.run(param -> {
-						if (isDark) return;
-
-						int code = (int) param.args[residIndex];
-
-						int result = 0;
-
-						if (code == PM_LITE_BACKGROUND_CODE) {
-							result = colorActive;
-						} else {
-							try {
-								//numberbutton text
-								result = switch (mContext.getResources().getResourceName(code).split("/")[1]) {
-									case "underSurface",
-										 "onShadeActive",
-										 "shadeInactive" -> colorInactive; //button backgrounds
-									case "onShadeInactiveVariant" -> BLACK;
-									default -> result;
-								};
-							} catch (Throwable ignored) {
-							}
-						}
-
-						if (result != 0) {
-							ReflectedClass GraphicsColorKtClass = ReflectedClass.of("androidx.compose.ui.graphics.ColorKt");
-							param.setResult(GraphicsColorKtClass.callStaticMethod("Color", result));
-						}
-					});
-
 			FooterActionsViewModelClass
 					.afterConstruction()
-					.run(param -> {
-						if (isDark) return;
+					.run(param -> themeFooterActionsViewModel(param.thisObject));
 
-						//power button
-						Object power = getObjectField(param.thisObject, "power");
-						try { //A15 and lower. On 16 we directly set things on
-							setObjectField(power, "iconTint", colorInactive);
-							setObjectField(power, "backgroundColor", PM_LITE_BACKGROUND_CODE);
-						}
-						catch (Throwable ignored){}
-
-						//settings button
-						setObjectField(
-								getObjectField(param.thisObject, "settings"),
-								"iconTint",
-								BLACK);
-
-						//we must use the classes defined in the apk. using our own will fail
-						ReflectedClass StateFlowImplClass = ReflectedClass.of("kotlinx.coroutines.flow.StateFlowImpl");
-						ReflectedClass ReadonlyStateFlowClass = ReflectedClass.of("kotlinx.coroutines.flow.ReadonlyStateFlow");
-
-						Object zeroAlphaFlow = StateFlowImplClass.getClazz().getConstructor(Object.class).newInstance(0f);
-						setObjectField(param.thisObject, "backgroundAlpha", ReadonlyStateFlowClass.getClazz().getConstructors()[0].newInstance(zeroAlphaFlow));
-					});
+			//A17: FooterActionsViewModel constructor is inlined into this factory function by R8
+			FooterActionsViewModelKtClass
+					.after("createFooterActionsViewModel")
+					.run(param -> themeFooterActionsViewModel(param.getResult()));
 		} catch (Throwable ignored) {
 		}
 
 		try { //A14 ap11 onwards - modern implementation of mobile icons
-			ReflectedClass ShadeCarrierGroupControllerClass = ReflectedClass.of("com.android.systemui.shade.carrier.ShadeCarrierGroupController");
-			ReflectedClass MobileIconBinderClass = ReflectedClass.of("com.android.systemui.statusbar.pipeline.mobile.ui.binder.MobileIconBinder");
+			ReflectedClass ShadeCarrierGroupControllerClass = ReflectedClass.ofIfPossible("com.android.systemui.shade.carrier.ShadeCarrierGroupController");
 
 			ShadeCarrierGroupControllerClass
 					.afterConstruction()
 					.run(param -> ShadeCarrierGroupController = param.thisObject);
 
-			MobileIconBinderClass
-					.after("bind")
-					.run(param -> {
-						if (param.args[1].getClass().getName().contains("ShadeCarrierGroupMobileIconViewModel")) {
-							ModernShadeCarrierGroupMobileViews.add(param.getResult());
-							if (!isDark) {
-								int textColor = getColorAttrDefaultColor(mContext, android.R.attr.textColorPrimary);
-								setMobileIconTint(param.getResult(), textColor);
-							}
-						}
-					});
+			ReflectionConsumer mobileIconBindHook = param -> {
+				boolean isShadeCarrier = false;
+				for (Object arg : param.args) {
+					if (arg != null && arg.getClass().getName().contains("ShadeCarrierGroupMobileIconViewModel")) {
+						isShadeCarrier = true;
+						break;
+					}
+				}
+				if (isShadeCarrier && param.getResult() != null) {
+					//bind and bind$default are both hooked; bind$default usually delegates to bind, so dedupe by identity
+					for (Object known : ModernShadeCarrierGroupMobileViews) if (known == param.getResult()) return;
+					ModernShadeCarrierGroupMobileViews.add(param.getResult());
+					if (!isDark) {
+						int textColor = getColorAttrDefaultColor(mContext, android.R.attr.textColorPrimary);
+						setMobileIconTint(param.getResult(), textColor);
+					}
+				}
+			};
+
+			//A14-16: MobileIconBinder.bind. A17: bind$default (Kotlin default-args variant) + Motorola binders
+			for (String binderClassName : new String[]{
+					"com.android.systemui.statusbar.pipeline.mobile.ui.binder.MobileIconBinder",
+					"com.android.systemui.statusbar.pipeline.mobile.ui.binder.MotoMobileIconBinder",
+					"com.android.systemui.statusbar.pipeline.mobile.ui.binder.MotoDualMobileIconBinder"}) {
+				ReflectedClass binderClass = ReflectedClass.ofIfPossible(binderClassName);
+				binderClass.after("bind").run(mobileIconBindHook);
+				binderClass.after("bind$default").run(mobileIconBindHook);
+			}
 		} catch (Throwable ignored) {
 		}
 
 		if (ShadeHeaderControllerClass.getClazz() == null) {
-			ShadeHeaderControllerClass = ReflectedClass.of("com.android.systemui.shade.LargeScreenShadeHeaderController");
+			ShadeHeaderControllerClass = ReflectedClass.ofIfPossible("com.android.systemui.shade.LargeScreenShadeHeaderController");
 		}
 
 		QSCustomizerClass
@@ -359,33 +372,44 @@ public class ThemeManager_14 extends XposedModPack {
 				.after("onFinishInflate")
 				.run(param -> {
 					if (!isDark) {
-						((LayerDrawable) callMethod(
-								getObjectField(param.thisObject, "mSlider")
-								, "getProgressDrawable"))
-								.findDrawableByLayerId(android.R.id.background)
-								.setTint(Color.GRAY); //setting brightness slider background to gray
+						try {
+							((LayerDrawable) callMethod(
+									getObjectField(param.thisObject, "mSlider")
+									, "getProgressDrawable"))
+									.findDrawableByLayerId(android.R.id.background)
+									.setTint(Color.GRAY); //setting brightness slider background to gray
+						} catch (Throwable ignored) {}
 
-						((GradientDrawable) getObjectField(param.thisObject
-								, "mProgressDrawable"))
-								.setColor(colorActive); //progress drawable
+						try {
+							Drawable mProgressDrawable = (Drawable) getObjectField(param.thisObject, "mProgressDrawable");
+							if (mProgressDrawable instanceof GradientDrawable gradientDrawable) {
+								gradientDrawable.setColor(colorActive); //progress drawable
+							} else if (mProgressDrawable != null) { //A17: declared as Drawable
+								mProgressDrawable.setTint(colorActive);
+							}
+						} catch (Throwable ignored) {}
 
-
-						LayerDrawable progress = (LayerDrawable) callMethod(getObjectField(param.thisObject, "mSlider"), "getProgressDrawable");
-						DrawableWrapper progressSlider = (DrawableWrapper) progress
-								.findDrawableByLayerId(android.R.id.progress);
-						LayerDrawable actualProgressSlider = (LayerDrawable) progressSlider.getDrawable();
-						@SuppressLint("DiscouragedApi")
-						Drawable slider_icon = actualProgressSlider.findDrawableByLayerId(mContext.getResources().getIdentifier("slider_icon", "id", mContext.getPackageName()));
-						slider_icon.setTint(WHITE); //progress icon
+						try {
+							LayerDrawable progress = (LayerDrawable) callMethod(getObjectField(param.thisObject, "mSlider"), "getProgressDrawable");
+							DrawableWrapper progressSlider = (DrawableWrapper) progress
+									.findDrawableByLayerId(android.R.id.progress);
+							LayerDrawable actualProgressSlider = (LayerDrawable) progressSlider.getDrawable();
+							@SuppressLint("DiscouragedApi")
+							Drawable slider_icon = actualProgressSlider.findDrawableByLayerId(mContext.getResources().getIdentifier("slider_icon", "id", mContext.getPackageName()));
+							slider_icon.setTint(WHITE); //progress icon
+						} catch (Throwable ignored) {}
 					}
 				});
 
-		//noinspection OptionalGetWithoutIsPresent
-		unlockedScrimState = Arrays.stream(ScrimStateEnum.getClazz().getEnumConstants()).filter(c -> c.toString().equals("UNLOCKED")).findFirst().get();
+		try {
+			unlockedScrimState = Arrays.stream(ScrimStateEnum.getClazz().getEnumConstants()).filter(c -> c.toString().equals("UNLOCKED")).findFirst().orElse(null);
 
-		ReflectedClass.of(unlockedScrimState.getClass())
-				.after("prepare")
-				.run(param -> setObjectField(unlockedScrimState, "mBehindTint", mScrimBehindTint));
+			if (unlockedScrimState != null) {
+				ReflectedClass.of(unlockedScrimState.getClass())
+						.after("prepare")
+						.run(param -> setObjectField(unlockedScrimState, "mBehindTint", mScrimBehindTint));
+			}
+		} catch (Throwable ignored) {}
 
 		QSPanelControllerClass
 				.afterConstruction()
@@ -397,7 +421,11 @@ public class ThemeManager_14 extends XposedModPack {
 					View mView = (View) getObjectField(param.thisObject, "mView");
 
 					Object iconManager = getObjectField(param.thisObject, "iconManager");
-					Object batteryIcon = getObjectField(param.thisObject, "batteryIcon");
+					Object batteryIcon = null;
+					try { //A17: removed (battery is a compose view now)
+						batteryIcon = getObjectField(param.thisObject, "batteryIcon");
+					} catch (Throwable ignored) {}
+					final Object finalBatteryIcon = batteryIcon;
 					Object configurationControllerListener = getObjectField(param.thisObject, "configurationControllerListener");
 
 					ReflectedClass.of(configurationControllerListener.getClass())
@@ -407,13 +435,18 @@ public class ThemeManager_14 extends XposedModPack {
 
 								int textColor = getColorAttrDefaultColor(mContext, android.R.attr.textColorPrimary);
 
-								((TextView) mView.findViewById(res.getIdentifier("clock", "id", mContext.getPackageName()))).setTextColor(textColor);
-								((TextView) mView.findViewById(res.getIdentifier("date", "id", mContext.getPackageName()))).setTextColor(textColor);
+								for (String clockId : new String[]{"clock", "date"}) {
+									try {
+										((TextView) mView.findViewById(res.getIdentifier(clockId, "id", mContext.getPackageName()))).setTextColor(textColor);
+									} catch (Throwable ignored) {}
+								}
 
 								try { //A14 ap11
 									callMethod(iconManager, "setTint", textColor, textColor);
 								} catch (Throwable ignored) { //A14 older
-									callMethod(iconManager, "setTint", textColor);
+									try {
+										callMethod(iconManager, "setTint", textColor);
+									} catch (Throwable ignored1) {}
 								}
 
 								try { //A14 ap11
@@ -423,14 +456,22 @@ public class ThemeManager_14 extends XposedModPack {
 								}
 
 								for (int i = 1; i <= 3; i++) {
-									String id = String.format("carrier%s", i);
+									try {
+										String id = String.format("carrier%s", i);
 
-									((TextView) getObjectField(mView.findViewById(res.getIdentifier(id, "id", mContext.getPackageName())), "mCarrierText")).setTextColor(textColor);
-									((ImageView) getObjectField(mView.findViewById(res.getIdentifier(id, "id", mContext.getPackageName())), "mMobileSignal")).setImageTintList(ColorStateList.valueOf(textColor));
-									((ImageView) getObjectField(mView.findViewById(res.getIdentifier(id, "id", mContext.getPackageName())), "mMobileRoaming")).setImageTintList(ColorStateList.valueOf(textColor));
+										View carrier = mView.findViewById(res.getIdentifier(id, "id", mContext.getPackageName()));
+										if (carrier == null) continue;
+										((TextView) getObjectField(carrier, "mCarrierText")).setTextColor(textColor);
+										((ImageView) getObjectField(carrier, "mMobileSignal")).setImageTintList(ColorStateList.valueOf(textColor));
+										((ImageView) getObjectField(carrier, "mMobileRoaming")).setImageTintList(ColorStateList.valueOf(textColor));
+									} catch (Throwable ignored) {}
 								}
 
-								callMethod(batteryIcon, "updateColors", textColor, textColor, textColor);
+								if (finalBatteryIcon != null) {
+									try {
+										callMethod(finalBatteryIcon, "updateColors", textColor, textColor, textColor);
+									} catch (Throwable ignored) {}
+								}
 							});
 				});
 
@@ -538,10 +579,15 @@ public class ThemeManager_14 extends XposedModPack {
 				.after("updateThemeColors")
 				.run(param -> calculateColors());
 
-		ScrimControllerClass
+		if (ScrimControllerClass.getClazz() != null) ScrimControllerClass //pattern lookups need a non-null class
 				.after(Pattern.compile("applyState.*"))
 				.run(param -> {
-					boolean mClipsQsScrim = (boolean) getObjectField(param.thisObject, "mClipsQsScrim");
+					boolean mClipsQsScrim;
+					try {
+						mClipsQsScrim = (boolean) getObjectField(param.thisObject, "mClipsQsScrim");
+					} catch (Throwable ignored) { //A17: field gone, getter remains
+						mClipsQsScrim = (boolean) callMethod(param.thisObject, "getClipQsScrim");
+					}
 					if (mClipsQsScrim) {
 						setObjectField(param.thisObject, "mBehindTint", mScrimBehindTint);
 					}
@@ -592,6 +638,43 @@ public class ThemeManager_14 extends XposedModPack {
 				});
 		//endregion
 
+	}
+
+	private void themeFooterActionsViewModel(Object footerActionsViewModel) {
+		if (isDark || footerActionsViewModel == null) return;
+
+		//power button. On A17 power/settings are Flows of button view models, so these just fail silently
+		try { //A15 and lower. On 16 we directly set things on
+			Object power = getObjectField(footerActionsViewModel, "power");
+			setObjectField(power, "iconTint", colorInactive);
+			if (colorAttrHooked) {
+				setObjectField(power, "backgroundColor", PM_LITE_BACKGROUND_CODE);
+			}
+		}
+		catch (Throwable ignored){}
+
+		//settings button
+		try {
+			setObjectField(
+					getObjectField(footerActionsViewModel, "settings"),
+					"iconTint",
+					BLACK);
+		}
+		catch (Throwable ignored){}
+
+		//footer background: replace the alpha flow with a constant 0
+		try {
+			//we must use the classes defined in the apk. using our own will fail
+			Object zeroAlphaFlow;
+			try { //A17: StateFlowImpl constructor is inlined by R8. Use the factory function
+				zeroAlphaFlow = ReflectedClass.of("kotlinx.coroutines.flow.StateFlowKt").callStaticMethod("MutableStateFlow", 0f);
+			} catch (Throwable ignored) {
+				zeroAlphaFlow = ReflectedClass.of("kotlinx.coroutines.flow.StateFlowImpl").getClazz().getConstructor(Object.class).newInstance(0f);
+			}
+			ReflectedClass ReadonlyStateFlowClass = ReflectedClass.of("kotlinx.coroutines.flow.ReadonlyStateFlow");
+			setObjectField(footerActionsViewModel, "backgroundAlpha", ReadonlyStateFlowClass.getClazz().getConstructors()[0].newInstance(zeroAlphaFlow));
+		}
+		catch (Throwable ignored){}
 	}
 
 	private void setMobileIconTint(Object ModernStatusBarViewBinding, int textColor) {

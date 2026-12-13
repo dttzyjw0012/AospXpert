@@ -52,6 +52,11 @@ public class StatusIconTuner extends XposedModPack {
 		}
 //		ReflectedClass StatusIconContainerClass = ReflectedClass.of("com.android.systemui.statusbar.phone.StatusIconContainer");
 
+		//A17 shade header toggles carrier slots via add/removeIgnoredSlots while expanding; re-apply ours afterwards
+		ReflectedClass.ofIfPossible("com.android.systemui.shade.ShadeHeaderController")
+				.after("updateIgnoredSlots")
+				.run(param -> setIgnoredIcons(mQSIconContainer, QSIgnoredIcons));
+
 		IconManagerClass
 				.beforeConstruction()
 				.run(param -> {
@@ -83,21 +88,31 @@ public class StatusIconTuner extends XposedModPack {
 	private void setIgnoredIcons(Object container, Set<String> ignorableSlots){
 		try
 		{
+			if (container == null) return;
+			//A17 (and some earlier builds) use a HashSet here, older ones an ArrayList. Only touch the slots we added,
+			//so SystemUI's own ignored slots (e.g. carrier icons in the shade header) stay intact.
 			//noinspection unchecked
-			ArrayList<String> ignoredSlots = (ArrayList<String>) getObjectField(container, "mIgnoredSlots");
+			java.util.Collection<String> ignoredSlots = (java.util.Collection<String>) getObjectField(container, "mIgnoredSlots");
 
-			ignoredSlots.clear();
+			//noinspection unchecked
+			Set<String> ours = (Set<String>) de.robv.android.xposed.XposedHelpers.getAdditionalInstanceField(container, "aospxpertIgnoredSlots");
+			if (ours != null && ignorableSlots.containsAll(ours) && ignoredSlots.containsAll(ignorableSlots)) return; //already applied
+			if (ours != null) ignoredSlots.removeAll(ours);
 
+			Set<String> added = new java.util.HashSet<>();
 			for (String slot : ignorableSlots) {
 				if(!ignoredSlots.contains(slot))
 				{
 					ignoredSlots.add(slot);
+					added.add(slot);
 				}
 			}
+			de.robv.android.xposed.XposedHelpers.setAdditionalInstanceField(container, "aospxpertIgnoredSlots", added);
 
 			((View)container).requestLayout();
 		}
-		catch (Throwable ignored){
+		catch (Throwable t){ //e.g. an immutable mIgnoredSlots: icon hiding would otherwise fail silently again
+			de.robv.android.xposed.XposedBridge.log("AospXpert StatusIconTuner: setIgnoredIcons failed: " + t);
 		}
 	}
 

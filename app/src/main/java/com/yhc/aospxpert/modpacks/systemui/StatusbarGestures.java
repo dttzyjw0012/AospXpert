@@ -1,5 +1,6 @@
 package com.yhc.aospxpert.modpacks.systemui;
 
+import static de.robv.android.xposed.XposedBridge.log;
 import static de.robv.android.xposed.XposedHelpers.callMethod;
 import static de.robv.android.xposed.XposedHelpers.findFieldIfExists;
 import static de.robv.android.xposed.XposedHelpers.getObjectField;
@@ -63,7 +64,8 @@ public class StatusbarGestures extends XposedModPack {
 	public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpParam) throws Throwable {
 		if (!lpParam.packageName.equals(listenPackage)) return;
 
-		ReflectedClass NotificationPanelViewControllerClass = ReflectedClass.of("com.android.systemui.shade.NotificationPanelViewController");
+		ReflectedClass NotificationPanelViewControllerClass = ReflectedClass.ofIfPossible("com.android.systemui.shade.NotificationPanelViewController");
+		if (NotificationPanelViewControllerClass.getClazz() == null) return; //flexiglass-only builds: nothing to hook
 
 		if (findFieldIfExists(NotificationPanelViewControllerClass.getClazz(), "mStatusBarViewTouchEventHandler") != null) { //13 QPR1
 			NotificationPanelViewControllerClass
@@ -140,13 +142,15 @@ public class StatusbarGestures extends XposedModPack {
 					)
 					.isEmpty()) { //13 QPR3 - 14
 
-				ReflectedClass PhoneStatusBarViewControllerClass = ReflectedClass.of("com.android.systemui.statusbar.phone.PhoneStatusBarViewController");
+				ReflectedClass PhoneStatusBarViewControllerClass = ReflectedClass.ofIfPossible("com.android.systemui.statusbar.phone.PhoneStatusBarViewController");
+				ReflectedClass PhoneStatusBarViewClass = ReflectedClass.ofIfPossible("com.android.systemui.statusbar.phone.PhoneStatusBarView");
 
 				NotificationPanelViewControllerClass
 						.afterConstruction()
 						.run(param -> {
 							NotificationPanelViewController = param.thisObject;
 							Object mTouchHandler = getObjectField(param.thisObject, "mTouchHandler");
+							if (mTouchHandler == null) return;
 							GestureDetector pullUpDetector = new GestureDetector(mContext, getPullUpListener());
 							ReflectedClass.of(mTouchHandler.getClass())
 									.before("onTouchEvent")
@@ -165,7 +169,7 @@ public class StatusbarGestures extends XposedModPack {
 
 				mGestureDetector = new GestureDetector(mContext, getPullDownLPListener(QSExpandMethodName));
 
-				PhoneStatusBarViewControllerClass
+				if (PhoneStatusBarViewControllerClass
 						.after("onTouch")
 						.run(param -> {
 							if (!oneFingerPulldownEnabled) return;
@@ -176,7 +180,18 @@ public class StatusbarGestures extends XposedModPack {
 											: (MotionEvent) param.args[1];
 
 							mGestureDetector.onTouchEvent(event);
-						});
+						})
+						.isEmpty()) { //A17: PhoneStatusBarViewController.onTouch is gone. Observe touches entering the statusbar view instead
+					PhoneStatusBarViewClass
+							.before("dispatchTouchEvent")
+							.run(param -> {
+								if (!oneFingerPulldownEnabled || NotificationPanelViewController == null) return;
+								try {
+									mGestureDetector.onTouchEvent((MotionEvent) param.args[0]);
+								} catch (Throwable ignored) {
+								}
+							});
+				}
 			}
 		}
 	}
@@ -211,7 +226,13 @@ public class StatusbarGestures extends XposedModPack {
 	}
 
 	private void sendAppSwitchBroadcast() {
-		new Thread(() -> mContext.sendBroadcast(Constants.getAppProfileSwitchIntent())).start();
+		new Thread(() -> {
+			try {
+				mContext.sendBroadcast(Constants.getAppProfileSwitchIntent());
+			} catch (Throwable t) {
+				log(t);
+			}
+		}).start();
 	}
 
 	private GestureDetector.OnGestureListener getPullDownLPListener(String QSExpandMethodName) {
@@ -273,9 +294,13 @@ public class StatusbarGestures extends XposedModPack {
 		}
 
 		@Override
-		public void onLongPress(@NonNull MotionEvent e) {
-			if (mDetectLongpress)
-				onStatusbarLongpress();
+		public void onLongPress(@NonNull MotionEvent e) { //dispatched from GestureDetector's handler, outside the hook
+			try {
+				if (mDetectLongpress)
+					onStatusbarLongpress();
+			} catch (Throwable t) {
+				log(t);
+			}
 		}
 
 		@Override

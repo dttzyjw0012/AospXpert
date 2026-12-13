@@ -61,20 +61,22 @@ public class FeatureFlagsMods extends XposedModPack {
 			}
 		});*/
 		//replaced with this:
-		ReflectedClass ClipboardOverlayControllerClass = ReflectedClass.of("com.android.systemui.clipboardoverlay.ClipboardOverlayController");
+		ReflectedClass ClipboardOverlayControllerClass = ReflectedClass.ofIfPossible("com.android.systemui.clipboardoverlay.ClipboardOverlayController");
 
-		ClipboardOverlayControllerClass
-				.before(Pattern.compile("setExpandedView.*"))
-				.run(param -> {
-					if(EnableClipboardSmartActions) {
-						setObjectField(
-								getObjectField(param.thisObject, "mClipboardModel"),
-								"isRemote",
-								true);
-					}
-				});
+		if (ClipboardOverlayControllerClass.getClazz() != null) { //pattern lookups need a non-null class
+			ClipboardOverlayControllerClass
+					.before(Pattern.compile("setExpandedView.*"))
+					.run(param -> {
+						if(EnableClipboardSmartActions) {
+							setObjectField(
+									getObjectField(param.thisObject, "mClipboardModel"),
+									"isRemote",
+									true);
+						}
+					});
+		}
 
-		ReflectedClass.of("com.android.settingslib.mobile.MobileMappings$Config")
+		ReflectedClass.ofIfPossible("com.android.settingslib.mobile.MobileMappings$Config")
 				.after("readConfig")
 				.run(param -> {
 					if (SBLTEIcon == SIGNAL_DEFAULT) return;

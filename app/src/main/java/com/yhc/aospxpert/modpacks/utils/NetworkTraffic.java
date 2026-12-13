@@ -1,5 +1,7 @@
 package com.yhc.aospxpert.modpacks.utils;
 
+import static de.robv.android.xposed.XposedBridge.log;
+
 import static android.content.Context.RECEIVER_EXPORTED;
 import static android.widget.LinearLayout.VERTICAL;
 
@@ -107,6 +109,14 @@ public class NetworkTraffic extends FrameLayout {
 	private final Handler mTrafficHandler = new Handler(Looper.getMainLooper()) {
 		@Override
 		public void handleMessage(@NonNull Message msg) {
+			try {
+				handleTrafficMessage(msg);
+			} catch (Throwable t) { //runs outside any hook: an exception here would kill SystemUI
+				log("AospXpert NetworkTraffic: " + t);
+			}
+		}
+
+		private void handleTrafficMessage(@NonNull Message msg) {
 			long timeDelta = SystemClock.elapsedRealtime() - lastUpdateTime;
 
 			if (timeDelta < refreshInterval * 1000L) {
@@ -265,7 +275,7 @@ public class NetworkTraffic extends FrameLayout {
 		mContext.getResources().getValue(mContext.getResources().getIdentifier("status_bar_icon_scale_factor", "dimen", mContext.getPackageName()), typedValue, true);
 		float iconScaleFactor = typedValue.getFloat() * .65f;
 
-		int Height = mContext.getResources().getDimensionPixelSize(mContext.getResources().getIdentifier("status_bar_battery_icon_height", "dimen", mContext.getPackageName()));
+		int Height = mContext.getResources().getDimensionPixelSize(SystemUtils.statusbarBatteryHeightResId(mContext));
 		ImageView iconR = new ImageView(mContext);
 		iconR.setImageDrawable(ResourcesCompat.getDrawable(res, R.drawable.ic_chevron_down, mContext.getTheme()));
 		iconR.setLayoutParams(new LinearLayout.LayoutParams((int) (Height * iconScaleFactor), (int) (Height * iconScaleFactor)));
@@ -303,9 +313,17 @@ public class NetworkTraffic extends FrameLayout {
 			mAttached = true;
 			IntentFilter filter = new IntentFilter();
 			filter.addAction(ConnectivityManager.CONNECTIVITY_ACTION);
-			mContext.registerReceiver(mIntentReceiver, filter, null, getHandler(), RECEIVER_EXPORTED);
+			try {
+				mContext.registerReceiver(mIntentReceiver, filter, null, getHandler(), RECEIVER_EXPORTED);
+			} catch (Throwable t) {
+				log("AospXpert NetworkTraffic: registerReceiver failed: " + t);
+			}
 		}
-		update();
+		try {
+			update();
+		} catch (Throwable t) {
+			log("AospXpert NetworkTraffic: " + t);
+		}
 	}
 
 	@Override
@@ -313,7 +331,9 @@ public class NetworkTraffic extends FrameLayout {
 		super.onDetachedFromWindow();
 		clearHandlerCallbacks();
 		if (mAttached) {
-			mContext.unregisterReceiver(mIntentReceiver);
+			try {
+				mContext.unregisterReceiver(mIntentReceiver);
+			} catch (Throwable ignored) {}
 			mAttached = false;
 		}
 	}
@@ -327,7 +347,11 @@ public class NetworkTraffic extends FrameLayout {
 			String action = intent.getAction();
 			if (action == null) return;
 			if (action.equals(ConnectivityManager.CONNECTIVITY_ACTION)) {
-				update();
+				try {
+					update();
+				} catch (Throwable t) {
+					log("AospXpert NetworkTraffic: " + t);
+				}
 			}
 		}
 	};

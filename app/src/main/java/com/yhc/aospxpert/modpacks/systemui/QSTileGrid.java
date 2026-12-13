@@ -1,6 +1,7 @@
 package com.yhc.aospxpert.modpacks.systemui;
 
 import static android.view.View.TEXT_ALIGNMENT_CENTER;
+import static de.robv.android.xposed.XposedBridge.log;
 import static de.robv.android.xposed.XposedHelpers.callMethod;
 import static de.robv.android.xposed.XposedHelpers.findMethodExactIfExists;
 import static de.robv.android.xposed.XposedHelpers.getIntField;
@@ -28,6 +29,7 @@ import com.yhc.aospxpert.modpacks.XposedModPack;
 import com.yhc.aospxpert.modpacks.utils.SystemUtils;
 import com.yhc.aospxpert.modpacks.utils.toolkit.ReflectedClass;
 import com.yhc.aospxpert.modpacks.utils.toolkit.ReflectedClass.ReflectionConsumer;
+import com.yhc.aospxpert.modpacks.utils.toolkit.ReflectedMethod;
 
 @SuppressWarnings("RedundantThrows")
 public class QSTileGrid extends XposedModPack {
@@ -53,6 +55,10 @@ public class QSTileGrid extends XposedModPack {
 	private static boolean VerticalQSTile = false;
 
 	private int updateFontSizeMethodType = 0;
+
+	//Compose QS resource ids (0 if missing)
+	private int[] composeColumnResIds = new int[0];
+	private int composeRowsResId = 0, composeQQSRowsResId = 0;
 
 	public QSTileGrid(Context context) {
 		super(context);
@@ -98,14 +104,17 @@ public class QSTileGrid extends XposedModPack {
 	public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpParam) throws Throwable {
 		if (!lpParam.packageName.equals(listenPackage)) return;
 
-		ReflectedClass QSTileViewImplClass = ReflectedClass.of("com.android.systemui.qs.tileimpl.QSTileViewImpl");
-		ReflectedClass FontSizeUtilsClass = ReflectedClass.of("com.android.systemui.FontSizeUtils");
-		ReflectedClass QSTileImplClass = ReflectedClass.of("com.android.systemui.qs.tileimpl.QSTileImpl");
-		ReflectedClass QSFactoryImplClass = ReflectedClass.of("com.android.systemui.qs.tileimpl.QSFactoryImpl");
-		ReflectedClass QuickQSPanelControllerClass = ReflectedClass.of("com.android.systemui.qs.QuickQSPanelController");
-		ReflectedClass QuickQSPanelClass =ReflectedClass.of("com.android.systemui.qs.QuickQSPanel");
-		ReflectedClass TileAdapterClass = ReflectedClass.of("com.android.systemui.qs.customize.TileAdapter");
-		ReflectedClass SideLabelTileLayoutClass = ReflectedClass.of("com.android.systemui.qs.SideLabelTileLayout");
+		//Android 17 AOSP removed the View-based QS (Compose QS only). Motorola still ships it, so look everything up tolerantly
+		ReflectedClass QSTileViewImplClass = ReflectedClass.ofIfPossible("com.android.systemui.qs.tileimpl.QSTileViewImpl");
+		ReflectedClass FontSizeUtilsClass = ReflectedClass.ofIfPossible("com.android.systemui.FontSizeUtils");
+		ReflectedClass QSTileImplClass = ReflectedClass.ofIfPossible("com.android.systemui.qs.tileimpl.QSTileImpl");
+		ReflectedClass QSFactoryImplClass = ReflectedClass.ofIfPossible("com.android.systemui.qs.tileimpl.QSFactoryImpl");
+		ReflectedClass QuickQSPanelControllerClass = ReflectedClass.ofIfPossible("com.android.systemui.qs.QuickQSPanelController");
+		ReflectedClass QuickQSPanelClass = ReflectedClass.ofIfPossible("com.android.systemui.qs.QuickQSPanel");
+		ReflectedClass TileAdapterClass = ReflectedClass.ofIfPossible("com.android.systemui.qs.customize.TileAdapter");
+		ReflectedClass SideLabelTileLayoutClass = ReflectedClass.ofIfPossible("com.android.systemui.qs.SideLabelTileLayout");
+		ReflectedClass ModernUnfixedTileLayoutClass = ReflectedClass.ofIfPossible("com.android.systemui.qs.ModernUnfixedTileLayout"); //Motorola "modern" QS panel (scrolling tile grid)
+		ReflectedClass QSTileViewModelAdapterClass = ReflectedClass.ofIfPossible("com.android.systemui.qs.tiles.base.ui.viewmodel.QSTileViewModelAdapter"); //new-architecture tiles (A16+)
 
 		ReflectedClass TileLayoutClass = ReflectedClass.ofIfPossible("com.android.systemui.qs.TileLayout");
 		if(TileLayoutClass.getClazz() == null) //new versions have merged tile layout to sidelable
@@ -113,14 +122,30 @@ public class QSTileGrid extends XposedModPack {
 			TileLayoutClass = SideLabelTileLayoutClass;
 		}
 
-		if(findMethodExactIfExists(FontSizeUtilsClass.getClazz(),
-				"updateFontSize",
-				TextView.class, int.class)
-				!= null)
-		{
-			updateFontSizeMethodType = 1;
-		}
+		try {
+			if (FontSizeUtilsClass.getClazz() != null
+					&& findMethodExactIfExists(FontSizeUtilsClass.getClazz(),
+					"updateFontSize",
+					TextView.class, int.class)
+					!= null) {
+				updateFontSizeMethodType = 1;
+			}
+		} catch (Throwable ignored) {}
 
+		hookComposeQSGrid();
+
+		ModernUnfixedTileLayoutClass
+				.after("updateResources")
+				.run(param -> {
+					//Moto modern panel: rows are scrollable (fixed 30 max), so only columns are adjustable
+					int QSCols = getQSCols();
+					if (QSCols == QS_COL_NOT_SET) return;
+					setObjectField(param.thisObject, "mResourceColumns", Math.max(1, QSCols));
+					if ((boolean) callMethod(param.thisObject, "updateColumns")) {
+						((View) param.thisObject).requestLayout();
+						param.setResult(true);
+					}
+				});
 
 		final int tileLayoutHookSize = TileLayoutClass
 				.after("updateResources")
@@ -217,6 +242,15 @@ public class QSTileGrid extends XposedModPack {
 				.after("longClick")
 				.run(vibrateCallback);
 
+		//new-architecture tiles don't go through QSTileImpl
+		QSTileViewModelAdapterClass
+				.after("click")
+				.run(vibrateCallback);
+
+		QSTileViewModelAdapterClass
+				.after("longClick")
+				.run(vibrateCallback);
+
 		QSTileViewImplClass
 				.before("onLayout")
 				.run(this::setLabelSizes);
@@ -294,6 +328,73 @@ public class QSTileGrid extends XposedModPack {
 						param.args[0] = QSColQtyL;
 					}
 				});
+	}
+
+	/**
+	 * Compose QS (AOSP 16+/17, and Motorola "classic" panel style on A17) reads its grid size from integer resources:
+	 * QSColumnsRepository (columns), QuickQuickSettingsRowRepository (QQS rows) and PaginatedGridLayout (rows per page).
+	 * Those are re-read on every configuration change, so replacing the values at Resources#getInteger is enough.
+	 */
+	private static final int COMPOSE_LARGE_TILE_SPAN = 2;
+
+	@SuppressLint("DiscouragedApi")
+	private void hookComposeQSGrid() {
+		try {
+			if (ReflectedClass.ofIfPossible("com.android.systemui.qs.panels.data.repository.QSColumnsRepository").getClazz() == null)
+				return; //no compose QS in this build
+
+			Resources res = mContext.getResources();
+			String pkg = mContext.getPackageName();
+
+			composeColumnResIds = new int[]{
+					res.getIdentifier("quick_settings_infinite_grid_num_columns", "integer", pkg),
+					res.getIdentifier("quick_settings_split_shade_num_columns", "integer", pkg),
+					res.getIdentifier("quick_settings_dual_shade_num_columns", "integer", pkg)};
+			composeRowsResId = res.getIdentifier("quick_settings_paginated_grid_num_rows", "integer", pkg);
+			composeQQSRowsResId = res.getIdentifier("quick_qs_paginated_grid_num_rows", "integer", pkg);
+
+			ReflectedMethod.ofExactData(ReflectedClass.of(Resources.class), "getInteger", int.class)
+					.afterThat(param -> {
+						try {
+							int id = (int) param.args[0];
+							if (id == 0) return;
+
+							//global hook: another package's Resources in SystemUI can reuse the same 0x7f… id
+							if (id == composeRowsResId) {
+								if (!pkg.equals(((Resources) param.thisObject).getResourcePackageName(id))) return;
+								int rows = getQSRows();
+								if (rows != NOT_SET) param.setResult(Math.max(1, rows));
+								return;
+							}
+
+							if (id == composeQQSRowsResId) {
+								if (!pkg.equals(((Resources) param.thisObject).getResourcePackageName(id))) return;
+								int qqsTiles = getQQSMaxTiles();
+								if (qqsTiles == QQS_NOT_SET) return;
+
+								int cols = getQSCols(); //large tiles per row
+								if (cols == QS_COL_NOT_SET) {
+									cols = ((Resources) param.thisObject).getInteger(composeColumnResIds[0]) / COMPOSE_LARGE_TILE_SPAN;
+								}
+								cols = Math.max(1, cols);
+								param.setResult(Math.max(1, (qqsTiles + cols - 1) / cols));
+								return;
+							}
+
+							for (int colId : composeColumnResIds) {
+								if (id == colId) {
+									if (!pkg.equals(((Resources) param.thisObject).getResourcePackageName(id))) return;
+									int cols = getQSCols();
+									// Grid columns are half-tile units: a large tile spans 2 (LargeTileSpanRepository), so N tiles per row = 2N columns
+									if (cols != QS_COL_NOT_SET) param.setResult(Math.max(1, cols) * COMPOSE_LARGE_TILE_SPAN);
+									return;
+								}
+							}
+						} catch (Throwable ignored) {}
+					});
+		} catch (Throwable t) {
+			log("QSTileGrid: compose QS grid hook failed: " + t);
+		}
 	}
 
 	private void updateFontSize(ReflectedClass FontSizeUtilsClass, Object textView, int resId)

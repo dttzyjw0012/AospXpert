@@ -104,6 +104,7 @@ class BroadcastMediator internal constructor() {
     private val mReceiverInternal: BroadcastReceiver = object : BroadcastReceiver() {
         @RequiresApi(Build.VERSION_CODES.N)
         override fun onReceive(context: Context, intent: Intent) {
+            try {
             synchronized(mSubscribers) {
                 val toNotify = mSubscribers.stream()
                     .filter { s: Subscriber -> s.actions.contains(intent.action) }
@@ -116,6 +117,9 @@ class BroadcastMediator internal constructor() {
                     )
                     r.onBroadcastReceived(context, intent)
                 })
+            }
+            } catch (t: Throwable) {
+                XposedBridge.log(t)
             }
         }
     }

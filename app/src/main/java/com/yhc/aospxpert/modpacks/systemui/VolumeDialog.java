@@ -5,7 +5,9 @@ import static android.view.View.VISIBLE;
 import static de.robv.android.xposed.XposedHelpers.callMethod;
 import static de.robv.android.xposed.XposedHelpers.getBooleanField;
 import static de.robv.android.xposed.XposedHelpers.getFloatField;
+import static de.robv.android.xposed.XposedHelpers.getLongField;
 import static de.robv.android.xposed.XposedHelpers.getObjectField;
+import static de.robv.android.xposed.XposedHelpers.setLongField;
 import static de.robv.android.xposed.XposedHelpers.setObjectField;
 import static com.yhc.aospxpert.modpacks.XPrefs.Xprefs;
 
@@ -46,6 +48,8 @@ public class VolumeDialog extends XposedModPack {
 
 	private static boolean VolumeDialogLevel = false;
 	private final List<TextView> volumeTextViews = new ArrayList<>();
+	private Object VolumeDialogVisibilityInteractor = null;
+	private Long DefaultNewDialogTimeout = null;
 
 	public VolumeDialog(Context context) {
 		super(context);
@@ -56,6 +60,8 @@ public class VolumeDialog extends XposedModPack {
 		VolumeDialogTimeout = Xprefs.getSliderInt( "VolumeDialogTimeout", 3000);
 		VolumeDialogLevel = Xprefs.getBoolean("VolumeDialogLevel", false);
 
+		applyNewDialogTimeout();
+
 		if (Key.length > 0 && Key[0].equals("VolumeDialogLevel")) {
 			setVolumeTextViewsVisibility(VolumeDialogLevel ? VISIBLE : GONE);
 		}
@@ -64,11 +70,21 @@ public class VolumeDialog extends XposedModPack {
 	@SuppressLint("DefaultLocale")
 	@Override
 	public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpParam) throws Throwable {
-		ReflectedClass VolumeDialogImplClass = ReflectedClass.of("com.android.systemui.volume.VolumeDialogImpl");
+		//A16-: legacy dialog. Removed in A17 (replaced by volume.dialog.* plugin)
+		ReflectedClass VolumeDialogImplClass = ReflectedClass.ofIfPossible("com.android.systemui.volume.VolumeDialogImpl");
 		ReflectedClass AudioStreamStateClass = null;
 		if (Build.VERSION.SDK_INT > Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-			AudioStreamStateClass = ReflectedClass.of("com.android.systemui.volume.panel.component.volume.slider.ui.viewmodel.AudioStreamSliderViewModel$State");
+			AudioStreamStateClass = ReflectedClass.ofIfPossible("com.android.systemui.volume.panel.component.volume.slider.ui.viewmodel.AudioStreamSliderViewModel$State");
 		}
+
+		//A17: new volume dialog. Timeout default lives in a kotlin.time.Duration (long) field
+		ReflectedClass VolumeDialogVisibilityInteractorClass = ReflectedClass.ofIfPossible("com.android.systemui.volume.dialog.domain.interactor.VolumeDialogVisibilityInteractor");
+		VolumeDialogVisibilityInteractorClass
+				.afterConstruction()
+				.run(param -> {
+					VolumeDialogVisibilityInteractor = param.thisObject;
+					applyNewDialogTimeout();
+				});
 
 		VolumeDialogImplClass
 				.after("rescheduleTimeoutH")
@@ -147,7 +163,7 @@ public class VolumeDialog extends XposedModPack {
 					volumeNumber.setText(String.format(Locale.getDefault(), "%d%%", level));
 				});
 
-		if (Build.VERSION.SDK_INT > Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+		if (AudioStreamStateClass != null) {
 			AudioStreamStateClass.afterConstruction().run(param -> {
 				if (!VolumeDialogLevel) return;
 
@@ -165,6 +181,20 @@ public class VolumeDialog extends XposedModPack {
 				setObjectField(param.thisObject, "label", label);
 			});
 		}
+	}
+
+	private void applyNewDialogTimeout() {
+		if (VolumeDialogVisibilityInteractor == null) return;
+		try {
+			if (DefaultNewDialogTimeout == null) {
+				DefaultNewDialogTimeout = getLongField(VolumeDialogVisibilityInteractor, "defaultTimeout");
+			}
+			//kotlin.time.Duration raw value: nanoseconds shl 1 (low bit 0 = nanosecond unit)
+			long timeout = (VolumeDialogTimeout == 3000)
+					? DefaultNewDialogTimeout
+					: (VolumeDialogTimeout * 1_000_000L) << 1;
+			setLongField(VolumeDialogVisibilityInteractor, "defaultTimeout", timeout);
+		} catch (Throwable ignored) {}
 	}
 
 	private void setVolumeTextViewsVisibility(int visibility) {

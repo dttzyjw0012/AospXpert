@@ -1,5 +1,6 @@
 package com.yhc.aospxpert.modpacks.systemui;
 
+import static de.robv.android.xposed.XposedBridge.log;
 import static android.view.View.GONE;
 import static android.view.View.VISIBLE;
 import static de.robv.android.xposed.XposedHelpers.callMethod;
@@ -74,7 +75,7 @@ public class DepthWallpaper extends XposedModPack {
 		ReflectedClass QSImplClass = ReflectedClass.ofIfPossible("com.android.systemui.qs.QSImpl");
 		if(QSImplClass.getClazz() == null) //Older versions of QS
 		{
-			QSImplClass = ReflectedClass.of("com.android.systemui.qs.QSFragment");
+			QSImplClass = ReflectedClass.ofIfPossible("com.android.systemui.qs.QSFragment");
 		}
 
 		ReflectedClass CanvasEngineClass = ReflectedClass.of("com.android.systemui.wallpapers.ImageWallpaper$CanvasEngine");
@@ -207,6 +208,7 @@ public class DepthWallpaper extends XposedModPack {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                         if (DWallpaperEnabled && isLockScreenWallpaper(param.thisObject)) {
                             wallpaperProcessorThread[0] = new Thread(() -> {
+                              try { //raw thread: an uncaught throwable here would kill SystemUI
                                 Bitmap wallpaperBitmap = Bitmap.createBitmap((Bitmap) param.args[0]);
 
                                 boolean cacheIsValid = assertCache(wallpaperBitmap);
@@ -234,7 +236,13 @@ public class DepthWallpaper extends XposedModPack {
                                     createLayers();
                                 }
 
-                                mWallpaperBackground.post(() -> mWallpaperBitmapContainer.setBackground(new BitmapDrawable(mContext.getResources(), finalScaledWallpaperBitmap)));
+                                mWallpaperBackground.post(() -> {
+                                    try {
+                                        mWallpaperBitmapContainer.setBackground(new BitmapDrawable(mContext.getResources(), finalScaledWallpaperBitmap));
+                                    } catch (Throwable t) {
+                                        log(t);
+                                    }
+                                });
 
                                 if (!cacheIsValid) {
                                     try {
@@ -254,6 +262,8 @@ public class DepthWallpaper extends XposedModPack {
                                     } catch (Throwable ignored) {
                                     }
                                 }
+
+                              } catch (Throwable ignored) {}
 
                                 wallpaperProcessorThread[0] = null;
                             });
@@ -425,10 +435,14 @@ public class DepthWallpaper extends XposedModPack {
 		lockScreenSubjectCacheValid = false;
 		if(mLayersCreated) {
 			mLockScreenSubject.post(() -> {
+				try {
 				mLockScreenSubject.setVisibility(GONE);
 				mLockScreenSubject.setBackground(null);
 				mWallpaperBackground.setVisibility(GONE);
 				mWallpaperBitmapContainer.setBackground(null);
+				} catch (Throwable t) {
+					log(t);
+				}
 			});
 		}
 		try {

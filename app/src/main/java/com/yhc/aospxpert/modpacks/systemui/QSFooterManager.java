@@ -1,5 +1,6 @@
 package com.yhc.aospxpert.modpacks.systemui;
 
+import static de.robv.android.xposed.XposedBridge.log;
 import static android.graphics.Color.BLACK;
 import static android.graphics.Color.WHITE;
 import static android.view.View.GONE;
@@ -58,8 +59,9 @@ public class QSFooterManager extends XposedModPack {
 	public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpParam) throws Throwable {
 		stringFormatter.registerCallback(this::setQSFooterText);
 
-		ReflectedClass QSFooterViewClass = ReflectedClass.of("com.android.systemui.qs.QSFooterView");
-		ReflectedClass QSContainerImplClass = ReflectedClass.of("com.android.systemui.qs.QSContainerImpl");
+		//View-based QS only (Motorola A17 "modern" panel style still uses it). Compose QS (A17 AOSP / Moto "classic") has no such views: hooks become no-ops
+		ReflectedClass QSFooterViewClass = ReflectedClass.ofIfPossible("com.android.systemui.qs.QSFooterView");
+		ReflectedClass QSContainerImplClass = ReflectedClass.ofIfPossible("com.android.systemui.qs.QSContainerImpl");
 
 		QSFooterViewClass
 				.afterConstruction()
@@ -74,14 +76,19 @@ public class QSFooterManager extends XposedModPack {
 
 		QSContainerImplClass
 				.after("onFinishInflate")
-				.run(param -> createQSBatteryIndicator((FrameLayout)param.thisObject));
+				.run(param -> {
+					try {
+						createQSBatteryIndicator((FrameLayout) param.thisObject);
+					} catch (Throwable ignored) {}
+				});
 	}
 
 	private void createQSBatteryIndicator(FrameLayout QSContainerImpl) {
 		Resources res = mContext.getResources();
 
 		@SuppressLint("DiscouragedApi")
-		LinearLayout QSPanelView = QSContainerImpl.findViewById(res.getIdentifier("quick_settings_panel", "id", mContext.getPackageName()));
+		View panelCandidate = QSContainerImpl.findViewById(res.getIdentifier("quick_settings_panel", "id", mContext.getPackageName()));
+		if (!(panelCandidate instanceof LinearLayout QSPanelView)) return;
 
 		mChargingIndicator = new TextView(mContext);
 		mChargingIndicator.setTextAlignment(TextView.TEXT_ALIGNMENT_CENTER);
@@ -92,10 +99,14 @@ public class QSFooterManager extends XposedModPack {
 		QSPanelView.setOnHierarchyChangeListener(new ViewGroup.OnHierarchyChangeListener() {
 			@Override
 			public void onChildViewAdded(View parent, View child) {
+				try {
 				if(QSPanelView.indexOfChild(mChargingIndicator) < QSPanelView.getChildCount() - 1)
 				{
 					QSPanelView.removeView(mChargingIndicator);
 					QSPanelView.addView(mChargingIndicator);
+				}
+				} catch (Throwable t) {
+					log(t);
 				}
 			}
 
@@ -107,11 +118,12 @@ public class QSFooterManager extends XposedModPack {
 		setChargingIndicatorVisibility();
 
 		BatteryDataProvider.registerStatusCallback((batteryStatus, batteryStatusIntent) -> {
-			if(ChargingInfoOnQSEnabled && batteryStatus != BATTERY_STATUS_DISCHARGING)
-			{
-				mChargingIndicator.setText(KeyguardMods.getPowerIndicationString());
-			}
-			setChargingIndicatorVisibility();
+			try {
+				if (ChargingInfoOnQSEnabled && batteryStatus != BATTERY_STATUS_DISCHARGING) {
+					mChargingIndicator.setText(KeyguardMods.getPowerIndicationString());
+				}
+				setChargingIndicatorVisibility();
+			} catch (Throwable ignored) {}
 		});
 	}
 
@@ -125,8 +137,12 @@ public class QSFooterManager extends XposedModPack {
 						!customText.trim().isEmpty());
 
 				mBuildText.post(() -> {
+					try {
 					mBuildText.setText(stringFormatter.formatString(customText));
 					mBuildText.setSelected(true);
+					} catch (Throwable t) {
+						log(t);
+					}
 				});
 			} else {
 				callMethod(QSFooterView,

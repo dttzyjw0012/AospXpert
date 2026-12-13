@@ -1,5 +1,6 @@
 package com.yhc.aospxpert.modpacks.systemui;
 
+import static de.robv.android.xposed.XposedBridge.log;
 import static android.graphics.Color.TRANSPARENT;
 import static android.view.View.GONE;
 import static android.view.View.VISIBLE;
@@ -192,22 +193,22 @@ public class KeyguardMods extends XposedModPack {
 		ReflectedClass KeyguardIndicationControllerClass = ReflectedClass.of("com.android.systemui.statusbar.KeyguardIndicationController");
 		ReflectedClass ScrimControllerClass = ReflectedClass.of("com.android.systemui.statusbar.phone.ScrimController");
 		ReflectedClass ScrimStateEnum = ReflectedClass.of("com.android.systemui.statusbar.phone.ScrimState");
-		ReflectedClass KeyguardStatusBarViewClass = ReflectedClass.of("com.android.systemui.statusbar.phone.KeyguardStatusBarView");
-		ReflectedClass CentralSurfacesImplClass = ReflectedClass.of("com.android.systemui.statusbar.phone.CentralSurfacesImpl");
+		ReflectedClass KeyguardStatusBarViewClass = ReflectedClass.ofIfPossible("com.android.systemui.statusbar.phone.KeyguardStatusBarView");
+		ReflectedClass CentralSurfacesImplClass = ReflectedClass.ofIfPossible("com.android.systemui.statusbar.phone.CentralSurfacesImpl");
 		ReflectedClass KeyguardBottomAreaViewBinderClass = ReflectedClass.ofIfPossible("com.android.systemui.keyguard.ui.binder.KeyguardBottomAreaViewBinder");
-		ReflectedClass NotificationPanelViewControllerClass = ReflectedClass.of("com.android.systemui.shade.NotificationPanelViewController"); //used to launch camera
-		ReflectedClass QRCodeScannerControllerClass = ReflectedClass.of("com.android.systemui.qrcodescanner.controller.QRCodeScannerController");
+		ReflectedClass NotificationPanelViewControllerClass = ReflectedClass.ofIfPossible("com.android.systemui.shade.NotificationPanelViewController"); //used to launch camera
+		ReflectedClass QRCodeScannerControllerClass = ReflectedClass.ofIfPossible("com.android.systemui.qrcodescanner.controller.QRCodeScannerController");
 //		ReflectedClass ActivityStarterDelegateClass = ReflectedClass.of("com.android.systemui.ActivityStarterDelegate");
-		ReflectedClass ZenModeControllerImplClass = ReflectedClass.of("com.android.systemui.statusbar.policy.ZenModeControllerImpl");
-		ReflectedClass FooterActionsInteractorImplClass = ReflectedClass.of("com.android.systemui.qs.footer.domain.interactor.FooterActionsInteractorImpl");
+		ReflectedClass ZenModeControllerImplClass = ReflectedClass.ofIfPossible("com.android.systemui.statusbar.policy.ZenModeControllerImpl");
+		ReflectedClass FooterActionsInteractorImplClass = ReflectedClass.ofIfPossible("com.android.systemui.qs.footer.domain.interactor.FooterActionsInteractorImpl");
 		ReflectedClass CommandQueueClass = ReflectedClass.of("com.android.systemui.statusbar.CommandQueue");
 		ReflectedClass AmbientDisplayConfigurationClass = ReflectedClass.of("android.hardware.display.AmbientDisplayConfiguration");
 		ReflectedClass AssistManagerClass = ReflectedClass.ofIfPossible("com.android.systemui.assist.AssistManager");
 		ReflectedClass DefaultShortcutsSectionClass = ReflectedClass.ofIfPossible("com.android.systemui.keyguard.ui.view.layout.sections.DefaultShortcutsSection");
 
 		if(AssistManagerClass.getClazz() == null)
-		{
-			AssistManagerClass = ReflectedClass.of("com.google.android.systemui.assist.AssistManagerGoogle");
+		{ //Google-only; absent on non-Pixel ROMs (e.g. Motorola)
+			AssistManagerClass = ReflectedClass.ofIfPossible("com.google.android.systemui.assist.AssistManagerGoogle");
 		}
 
 		ReflectedClass.of(CameraManager.class)
@@ -268,11 +269,15 @@ public class KeyguardMods extends XposedModPack {
 						mComposeSmartSpaceContainer.addView(l);
 
 						mComposeSmartSpaceContainer.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+							try {
 							ViewGroup.LayoutParams lp = v.getLayoutParams();
 							if(lp.width != -1)
 							{
 								lp.width = -1;
 								setObjectField(lp, "rightMargin", getObjectField(lp, "leftMargin"));
+							}
+							} catch (Throwable t) {
+								log(t);
 							}
 						});
 
@@ -294,6 +299,7 @@ public class KeyguardMods extends XposedModPack {
 				.afterConstruction()
 				.run(param -> CommandQueue = param.thisObject);
 
+		//A16-: removed in A17 (no replacement found in device SystemUI); hook is a no-op there
 		NotificationPanelViewControllerClass
 				.before("startUnlockHintAnimation")
 				.run(param -> {
@@ -535,8 +541,13 @@ public class KeyguardMods extends XposedModPack {
 			return;
 		}
 		button.setOnLongClickListener(v -> {
-			launchAction(type);
-			return true;
+			try {
+				launchAction(type);
+				return true;
+			} catch (Throwable t) {
+				log(t);
+				return false;
+			}
 		});
 	}
 
@@ -601,7 +612,13 @@ public class KeyguardMods extends XposedModPack {
 			default -> null;
 		};
 
-		button.setOnClickListener(v -> launchAction(type));
+		button.setOnClickListener(v -> {
+			try {
+				launchAction(type);
+			} catch (Throwable t) {
+				log(t);
+			}
+		});
 		button.setImageDrawable(drawable);
 
 		button.setVisibility(mDozing
@@ -643,11 +660,14 @@ public class KeyguardMods extends XposedModPack {
 	{
 		if(ZenController == null) return;
 
-		int zenMode = (int) callMethod(ZenController, "getZen");
+		try { //getZen/setZen were removed from ZenModeControllerImpl in A17; only reachable on A13 shortcuts anyway
+			int zenMode = (int) callMethod(ZenController, "getZen");
 
-		int newZenMode = (zenMode == ZEN_MODE_OFF) ? ZEN_MODE_IMPORTANT_INTERRUPTIONS : ZEN_MODE_OFF;
+			int newZenMode = (zenMode == ZEN_MODE_OFF) ? ZEN_MODE_IMPORTANT_INTERRUPTIONS : ZEN_MODE_OFF;
 
-		callMethod(ZenController, "setZen", newZenMode, null, "lockscreen Shortcut");
+			callMethod(ZenController, "setZen", newZenMode, null, "lockscreen Shortcut");
+		}
+		catch (Throwable ignored) {}
 	}
 	private void launchAssistant() {
 		callMethod(mAssistUtils, "launchVoiceAssistFromKeyguard");
@@ -696,7 +716,13 @@ public class KeyguardMods extends XposedModPack {
 
 		try {
 			TextView mView = (TextView) getObjectField(carrierTextController, "mView");
-			mView.post(() -> mView.setText(carrierStringFormatter.formatString(customCarrierText)));
+			mView.post(() -> {
+				try {
+					mView.setText(carrierStringFormatter.formatString(customCarrierText));
+				} catch (Throwable t) {
+					log(t);
+				}
+			});
 		} catch (Throwable ignored) {} //probably not initiated yet
 	}
 
@@ -719,9 +745,10 @@ public class KeyguardMods extends XposedModPack {
 	}
 
 	private void setMiddleText(CharSequence text) {
-		if (KGCS == null) return;
+		if (KGCS == null || mStatusArea == null) return; //keyguard_status_area id doesn't exist on A17
 
 		mStatusArea.post(() -> {
+			try {
 			if (text == null) {
 				mStatusArea.removeView(KGMiddleCustomTextView);
 			} else {
@@ -735,11 +762,15 @@ public class KeyguardMods extends XposedModPack {
 				} catch (Exception ignored) {
 				}
 			}
+			} catch (Throwable t) {
+				log(t);
+			}
 		});
 	}
 
 	private void setMiddleTextCompose(CharSequence text) {
 		mComposeSmartSpaceContainer.post(() -> {
+			try {
 			if (text == null) {
 				mComposeSmartSpaceContainer.removeView(mComposeKGMiddleCustomTextView);
 			} else {
@@ -747,6 +778,9 @@ public class KeyguardMods extends XposedModPack {
 					mComposeSmartSpaceContainer.addView(mComposeKGMiddleCustomTextView);
 				}
 				mComposeKGMiddleCustomTextView.setText(text);
+			}
+			} catch (Throwable t) {
+				log(t);
 			}
 		});
 	}

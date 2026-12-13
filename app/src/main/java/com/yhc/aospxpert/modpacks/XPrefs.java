@@ -33,7 +33,11 @@ public class XPrefs {
 		setPackagePrefs(packageName);
 
 		for (XposedModPack thisMod : XPLauncher.runningMods) {
-			thisMod.updatePrefs(key);
+			try { //runs from a prefs listener outside any hook: one failing mod must not kill the host process
+				thisMod.updatePrefs(key);
+			} catch (Throwable t) {
+				de.robv.android.xposed.XposedBridge.log("AospXpert: updatePrefs failed in " + thisMod.getClass().getName() + ": " + t);
+			}
 		}
 	}
 

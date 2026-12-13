@@ -1,9 +1,12 @@
 package com.yhc.aospxpert.modpacks.android;
 
 import static android.content.Context.RECEIVER_EXPORTED;
+import static de.robv.android.xposed.XposedBridge.log;
 import static de.robv.android.xposed.XposedHelpers.callMethod;
+import static de.robv.android.xposed.XposedHelpers.findClass;
 import static de.robv.android.xposed.XposedHelpers.getIntField;
 import static de.robv.android.xposed.XposedHelpers.getObjectField;
+import static de.robv.android.xposed.XposedHelpers.newInstance;
 import static com.yhc.aospxpert.modpacks.utils.SystemUtils.PackageManager;
 
 import android.annotation.SuppressLint;
@@ -72,17 +75,17 @@ public class PhoneWindowManager extends XposedModPack {
 				String action = intent.getAction();
 				switch (action) {
 					case Constants.ACTION_SCREENSHOT:
-						try {
-							callMethod(windowMan, "handleScreenShot", 1); //13 QPR3
-						} catch (Throwable ignored) {
-							callMethod(windowMan, "handleScreenShot", 1, 1); //pre 13 QPR3
-						}
+						takeScreenshot();
 						break;
 					case Constants.ACTION_HOME:
 						callMethod(windowMan, "launchHomeFromHotKey", Display.DEFAULT_DISPLAY);
 						break;
 					case Constants.ACTION_BACK:
-						callMethod(windowMan, "backKeyPress");
+						try {
+							callMethod(windowMan, "backKeyPress"); //pre 17
+						} catch (Throwable ignored) {
+							callMethod(windowMan, "backKeyPress", Display.DEFAULT_DISPLAY); //17: backKeyPress(I)Z
+						}
 						break;
 					case Constants.ACTION_SLEEP:
 						SystemUtils.sleep();
@@ -95,6 +98,30 @@ public class PhoneWindowManager extends XposedModPack {
 			}
 		}
 	};
+
+	private void takeScreenshot() {
+		try {
+			callMethod(windowMan, "handleScreenShot", 1); //13 QPR3 - 16
+			return;
+		} catch (Throwable ignored) {
+		}
+		try {
+			callMethod(windowMan, "handleScreenShot", 1, 1); //pre 13 QPR3
+			return;
+		} catch (Throwable ignored) {
+		}
+		try { //17: PhoneWindowManager.handleScreenShot is gone; KeyGestureController uses ScreenshotHelper directly
+			Object builder = newInstance(findClass("com.android.internal.util.ScreenshotRequest$Builder", null),
+					1 /* TAKE_SCREENSHOT_FULLSCREEN */,
+					1 /* SCREENSHOT_KEY_CHORD */);
+			callMethod(builder, "setDisplayId", Display.DEFAULT_DISPLAY);
+			Object screenshotRequest = callMethod(builder, "build");
+			Object screenshotHelper = newInstance(findClass("com.android.internal.util.ScreenshotHelper", null), mContext);
+			callMethod(screenshotHelper, "takeScreenshot", screenshotRequest, getObjectField(windowMan, "mHandler"), null);
+		} catch (Throwable t) {
+			log(t);
+		}
+	}
 
 	private void switchAppProfile() {
 		if (currentUser < 0 || currentPackage.isEmpty()) return;
@@ -173,7 +200,7 @@ public class PhoneWindowManager extends XposedModPack {
 					.run(param -> {
 						if (param.args[0] == null) return;
 
-						new Thread(() -> {
+						new Thread(() -> { try {
 							if (callMethod(param.args[0], "getBaseType").equals(WindowManager.LayoutParams.FIRST_APPLICATION_WINDOW)) {
 								String newPackageName = (String) callMethod(param.args[0], "getOwningPackage");
 								int newUserID = (int) getObjectField(callMethod(param.args[0], "getTask"), "mUserId");
@@ -194,6 +221,8 @@ public class PhoneWindowManager extends XposedModPack {
 									sendAppProfileSwitchAvailable(availableOnOtherUsers);
 								}
 							}
+						} catch (Throwable ignored) { //an uncaught throwable here would kill system_server
+						}
 						}).start();
 					});
 
@@ -209,11 +238,15 @@ public class PhoneWindowManager extends XposedModPack {
 	@SuppressLint("MissingPermission")
 	private void sendAppProfileSwitchAvailable(boolean isAvailable) {
 		new Thread(() -> {
+			try {
 			Intent broadcast = new Intent();
 			broadcast.addFlags(Intent.FLAG_RECEIVER_FOREGROUND);
 			broadcast.setAction(Constants.ACTION_PROFILE_SWITCH_AVAILABLE);
 			broadcast.putExtra("available", isAvailable);
 			mContext.sendBroadcast(broadcast);
+			} catch (Throwable t) {
+				log(t);
+			}
 		}).start();
 	}
 

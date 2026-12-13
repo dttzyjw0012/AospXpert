@@ -98,20 +98,23 @@ public class StatusbarSize extends XposedModPack {
 						.run(param -> {
 							if (sizeFactor >= 100 && !edited) return;
 
-							DisplayCutout displayCutout = (DisplayCutout) param.getResult();
+							try {
+								DisplayCutout displayCutout = (DisplayCutout) param.getResult();
 
-							Rect boundTop = ((Rect[]) getObjectField(
-									getObjectField(
-											displayCutout,
-											"mBounds"),
-									"mRects")
-							)[BOUNDS_POSITION_TOP];
-							boundTop.bottom = Math.min(boundTop.bottom, currentHeight);
+								Rect boundTop = ((Rect[]) getObjectField(
+										getObjectField(
+												displayCutout,
+												"mBounds"),
+										"mRects")
+								)[BOUNDS_POSITION_TOP];
+								boundTop.bottom = Math.min(boundTop.bottom, currentHeight);
 
-							Rect mSafeInsets = (Rect) getObjectField(
-									displayCutout,
-									"mSafeInsets");
-							mSafeInsets.top = Math.min(mSafeInsets.top, currentHeight);
+								Rect mSafeInsets = (Rect) getObjectField(
+										displayCutout,
+										"mSafeInsets");
+								mSafeInsets.top = Math.min(mSafeInsets.top, currentHeight);
+							} catch (Throwable ignored) { //no cutout / null result
+							}
 						});
 			} catch (Throwable ignored) {
 			}

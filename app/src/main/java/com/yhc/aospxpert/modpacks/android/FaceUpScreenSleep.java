@@ -2,6 +2,8 @@ package com.yhc.aospxpert.modpacks.android;
 
 import static de.robv.android.xposed.XposedBridge.log;
 import static de.robv.android.xposed.XposedHelpers.callMethod;
+import static de.robv.android.xposed.XposedHelpers.callStaticMethod;
+import static de.robv.android.xposed.XposedHelpers.findClass;
 import static de.robv.android.xposed.XposedHelpers.getBooleanField;
 import static de.robv.android.xposed.XposedHelpers.getIntField;
 import static de.robv.android.xposed.XposedHelpers.getLongField;
@@ -69,6 +71,8 @@ public class FaceUpScreenSleep extends XposedModPack {
 		FaceDownDetectorClass
 				.after("onSensorChanged")
 				.run(param -> {
+					try {
+					if(mPowerManagerServiceInstance == null) return;
 					if(!SleepOnFlatScreen || getBooleanField(param.thisObject, "mFaceDown")) return; //device is already facing down or feature not enabled
 
 					SensorEvent event = (SensorEvent) param.args[0];
@@ -123,9 +127,20 @@ public class FaceUpScreenSleep extends XposedModPack {
 
 					if((currentTimeMillis - mLastSleepOrderMillis) > 5000) { //avoid multiple sleep orders
 						mLastSleepOrderMillis = currentTimeMillis;
-						callMethod(mPowerManagerServiceInstance, "goToSleepInternal", getObjectField(mPowerManagerServiceInstance, "DEFAULT_DISPLAY_GROUP_IDS"), SystemClock.uptimeMillis(), GO_TO_SLEEP_REASON_TIMEOUT, 0 /* flag */);
+						callMethod(mPowerManagerServiceInstance, "goToSleepInternal", getDefaultDisplayGroupIds(), SystemClock.uptimeMillis(), GO_TO_SLEEP_REASON_TIMEOUT, 0 /* flag */);
+					}
+					} catch (Throwable t) {
+						if(FLAG_DEBUG) log(t);
 					}
 				});
+	}
+
+	private Object getDefaultDisplayGroupIds() {
+		try {
+			return getObjectField(mPowerManagerServiceInstance, "DEFAULT_DISPLAY_GROUP_IDS"); //pre 17
+		} catch (Throwable ignored) { //17: static field removed; it was IntArray.wrap(new int[]{DEFAULT_DISPLAY_GROUP})
+			return callStaticMethod(findClass("android.util.IntArray", null), "wrap", (Object) new int[]{DEFAULT_DISPLAY_GROUP});
+		}
 	}
 
 	private void resetTime(String reason) {

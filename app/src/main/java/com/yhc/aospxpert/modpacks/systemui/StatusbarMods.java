@@ -6,6 +6,7 @@ import static android.view.View.VISIBLE;
 import static android.view.ViewGroup.LayoutParams.MATCH_PARENT;
 import static android.view.ViewGroup.LayoutParams.WRAP_CONTENT;
 import static android.widget.LinearLayout.VERTICAL;
+import static de.robv.android.xposed.XposedBridge.log;
 import static de.robv.android.xposed.XposedHelpers.callMethod;
 import static de.robv.android.xposed.XposedHelpers.findFieldIfExists;
 import static de.robv.android.xposed.XposedHelpers.findMethodExactIfExists;
@@ -30,6 +31,8 @@ import android.content.res.Resources;
 import android.graphics.Color;
 import android.graphics.drawable.Icon;
 import android.net.Uri;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.UserHandle;
 import android.provider.AlarmClock;
 import android.provider.CalendarContract;
@@ -42,6 +45,7 @@ import android.text.SpannableStringBuilder;
 import android.text.Spanned;
 import android.text.style.CharacterStyle;
 import android.text.style.RelativeSizeSpan;
+import android.view.Display;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -57,7 +61,9 @@ import androidx.appcompat.widget.LinearLayoutCompat;
 import org.objenesis.ObjenesisHelper;
 
 import java.util.ArrayList;
+import java.lang.reflect.Method;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.Set;
 import java.util.Timer;
@@ -66,6 +72,8 @@ import java.util.concurrent.Executor;
 
 import javax.security.auth.callback.Callback;
 
+import de.robv.android.xposed.XC_MethodHook;
+import de.robv.android.xposed.XposedBridge;
 import de.robv.android.xposed.callbacks.XC_LoadPackage;
 import com.yhc.aospxpert.BuildConfig;
 import com.yhc.aospxpert.R;
@@ -152,6 +160,10 @@ public class StatusbarMods extends XposedModPack {
 	private Object AODNIC;
 	private Object SBNIC;
 	private Object mCollapsedStatusBarFragment = null;
+	private Object mHomeIconManager = null; //A17+ DarkIconManager of the home statusbar
+	private Boolean lastClockVisible = null;
+	private static final String VIBRATION_SLOT = "volume";
+	private static final String ORIGINAL_BLOCK_LIST_FIELD = "mAXOriginalBlockList";
 	private ViewGroup mStatusbarStartSide = null;
 	private View mCenteredIconArea = null;
 	private LinearLayout mSystemIconArea = null;
@@ -210,6 +222,7 @@ public class StatusbarMods extends XposedModPack {
 	private final BroadcastReceiver mAppProfileSwitchReceiver = new BroadcastReceiver() {
 		@Override
 		public void onReceive(Context context, Intent intent) {
+			try {
 			if (Constants.ACTION_PROFILE_SWITCH_AVAILABLE.equals(intent.getAction())) {
 				boolean isAvailable = intent.getBooleanExtra("available", false);
 				if (isAvailable
@@ -219,6 +232,9 @@ public class StatusbarMods extends XposedModPack {
 				} else {
 					removeSBIconSlot(APP_SWITCH_SLOT);
 				}
+			}
+			} catch (Throwable t) {
+				log(t);
 			}
 		}
 	};
@@ -487,9 +503,13 @@ public class StatusbarMods extends XposedModPack {
 	private void updateClock() {
 		try {
 			mClockView.post(() -> { //the builtin update method doesn't care about the format. Just the text sadly
+				try {
 				callMethod(getObjectField(mClockView, "mCalendar"), "setTimeInMillis", System.currentTimeMillis());
 
 				mClockView.setText((CharSequence) callMethod(mClockView, "getSmallTime"));
+				} catch (Throwable t) {
+					log(t);
+				}
 			});
 		} catch (Throwable ignored) {
 		}
@@ -521,26 +541,33 @@ public class StatusbarMods extends XposedModPack {
 		mContext.registerReceiver(mAppProfileSwitchReceiver, filter, Context.RECEIVER_EXPORTED);
 
 		//region needed classes
-		ReflectedClass QSSecurityFooterUtilsClass = ReflectedClass.of("com.android.systemui.qs.QSSecurityFooterUtils");
-		ReflectedClass KeyguardStatusBarViewControllerClass = ReflectedClass.of("com.android.systemui.statusbar.phone.KeyguardStatusBarViewController");
+		//All lookups are tolerant: a missing class must not abort the remaining hooks (A17 removed/moved several)
+		ReflectedClass QSSecurityFooterUtilsClass = ReflectedClass.ofIfPossible("com.android.systemui.qs.QSSecurityFooterUtils");
+		ReflectedClass KeyguardStatusBarViewControllerClass = ReflectedClass.ofIfPossible("com.android.systemui.statusbar.phone.KeyguardStatusBarViewController");
 //		ReflectedClass QuickStatusBarHeaderControllerClass = ReflectedClass.of("com.android.systemui.qs.QuickStatusBarHeaderController");
-		ReflectedClass QuickStatusBarHeaderClass = ReflectedClass.of("com.android.systemui.qs.QuickStatusBarHeader");
-		ReflectedClass ClockClass = ReflectedClass.of("com.android.systemui.statusbar.policy.Clock");
-		ReflectedClass PhoneStatusBarViewClass = ReflectedClass.of("com.android.systemui.statusbar.phone.PhoneStatusBarView");
-		ReflectedClass NotificationIconContainerClass = ReflectedClass.of("com.android.systemui.statusbar.phone.NotificationIconContainer");
+		ReflectedClass QuickStatusBarHeaderClass = ReflectedClass.ofIfPossible("com.android.systemui.qs.QuickStatusBarHeader");
+		ReflectedClass ClockClass = ReflectedClass.ofIfPossible("com.android.systemui.statusbar.policy.Clock");
+		ReflectedClass PhoneStatusBarViewClass = ReflectedClass.ofIfPossible("com.android.systemui.statusbar.phone.PhoneStatusBarView");
+		ReflectedClass NotificationIconContainerClass = ReflectedClass.ofIfPossible("com.android.systemui.statusbar.phone.NotificationIconContainer");
 //		ReflectedClass StatusBarIconViewClass = ReflectedClass.of("com.android.systemui.statusbar.StatusBarIconView");
-		ReflectedClass CollapsedStatusBarFragmentClass = ReflectedClass.ofIfPossible("com.android.systemui.statusbar.phone.fragment.CollapsedStatusBarFragment");
-		ReflectedClass PrivacyItemControllerClass = ReflectedClass.of("com.android.systemui.privacy.PrivacyItemController");
+		ReflectedClass CollapsedStatusBarFragmentClass = ReflectedClass.ofIfPossible("com.android.systemui.statusbar.phone.fragment.CollapsedStatusBarFragment"); //gone on A17
+		//A17: CollapsedStatusBarFragment is replaced by StatusBarRoot (Compose) which still inflates PhoneStatusBarView and binds it here
+		ReflectedClass HomeStatusBarViewBinderImplClass = ReflectedClass.ofIfPossible("com.android.systemui.statusbar.pipeline.shared.ui.binder.HomeStatusBarViewBinderImpl");
+		ReflectedClass HomeStatusBarIconBlockListBinderClass = ReflectedClass.ofIfPossible("com.android.systemui.statusbar.pipeline.shared.ui.binder.HomeStatusBarIconBlockListBinder");
+		ReflectedClass StatusBarIconControllerImplClass = ReflectedClass.ofIfPossible("com.android.systemui.statusbar.phone.ui.StatusBarIconControllerImpl");
+		ReflectedClass IconManagerClass = ReflectedClass.ofIfPossible("com.android.systemui.statusbar.phone.ui.IconManager");
+		ReflectedClass PrivacyItemControllerClass = ReflectedClass.ofIfPossible("com.android.systemui.privacy.PrivacyItemController");
 //		ReflectedClass KeyguardUpdateMonitorClass = ReflectedClass.of("com.android.keyguard.KeyguardUpdateMonitor");
-		ReflectedClass TunerServiceImplClass = ReflectedClass.of("com.android.systemui.tuner.TunerServiceImpl");
-		ReflectedClass ConnectivityCallbackHandlerClass = ReflectedClass.of("com.android.systemui.statusbar.connectivity.CallbackHandler");
-		ReflectedClass HeadsUpStatusBarViewClass = ReflectedClass.of("com.android.systemui.statusbar.HeadsUpStatusBarView");
+		ReflectedClass TunerServiceImplClass = ReflectedClass.ofIfPossible("com.android.systemui.tuner.TunerServiceImpl");
+		ReflectedClass ConnectivityCallbackHandlerClass = ReflectedClass.ofIfPossible("com.android.systemui.statusbar.connectivity.CallbackHandler");
+		ReflectedClass HeadsUpStatusBarViewClass = ReflectedClass.ofIfPossible("com.android.systemui.statusbar.HeadsUpStatusBarView"); //gone on A17
 		ReflectedClass NotificationIconContainerAlwaysOnDisplayViewModelClass = ReflectedClass.ofIfPossible("com.android.systemui.statusbar.notification.icon.ui.viewmodel.NotificationIconContainerAlwaysOnDisplayViewModel");
 		ReflectedClass NotificationIconContainerStatusBarViewModelClass = ReflectedClass.ofIfPossible("com.android.systemui.statusbar.notification.icon.ui.viewmodel.NotificationIconContainerStatusBarViewModel");
-		StatusBarIconClass = ReflectedClass.of("com.android.internal.statusbar.StatusBarIcon");
-		StatusBarIconHolderClass = ReflectedClass.of("com.android.systemui.statusbar.phone.StatusBarIconHolder");
-		SystemUIDialogClass = ReflectedClass.of("com.android.systemui.statusbar.phone.SystemUIDialog");
-		ReflectedClass PrivacyItemClass = ReflectedClass.of("com.android.systemui.privacy.PrivacyItem");
+		StatusBarIconClass = ReflectedClass.ofIfPossible("com.android.internal.statusbar.StatusBarIcon");
+		StatusBarIconHolderClass = ReflectedClass.ofIfPossible("com.android.systemui.statusbar.phone.StatusBarIconHolder");
+		SystemUIDialogClass = ReflectedClass.ofIfPossible("com.android.systemui.statusbar.phone.SystemUIDialog");
+		ReflectedClass PrivacyItemClass = ReflectedClass.ofIfPossible("com.android.systemui.privacy.PrivacyItem");
+		final boolean isHomeStatusBarModern = CollapsedStatusBarFragmentClass.getClazz() == null && HomeStatusBarViewBinderImplClass.getClazz() != null;
 		//endregion
 
 
@@ -568,20 +595,25 @@ public class StatusbarMods extends XposedModPack {
 
 
 		// Placing the headsUp text right next to the icon. if it's double row, it needs to shift down
+		//(pre-A17 only; HeadsUpStatusBarView is gone on A17 so this is a no-op there)
 		HeadsUpStatusBarViewClass
 				.after("onLayout")
 				.run(param -> {
-					View headsUpView = (View) param.thisObject;
-					int[] headsUpLocation = new int[2];
-					headsUpView.getLocationOnScreen(headsUpLocation);
+					try {
+						if (mNotificationIconContainer == null) return;
+						View headsUpView = (View) param.thisObject;
+						int[] headsUpLocation = new int[2];
+						headsUpView.getLocationOnScreen(headsUpLocation);
 
-					int[] notificationContainerLocation = new int[2];
-					mNotificationIconContainer.getLocationOnScreen(notificationContainerLocation);
+						int[] notificationContainerLocation = new int[2];
+						mNotificationIconContainer.getLocationOnScreen(notificationContainerLocation);
 
-					((View) getObjectField(param.thisObject, "mTextView"))
-							.setTranslationY(
-									(notificationContainerLocation[1] - headsUpLocation[1])
-											/ 2f);
+						((View) getObjectField(param.thisObject, "mTextView"))
+								.setTranslationY(
+										(notificationContainerLocation[1] - headsUpLocation[1])
+												/ 2f);
+					} catch (Throwable ignored) {
+					}
 				});
 
 		//region combined signal icons
@@ -655,6 +687,8 @@ public class StatusbarMods extends XposedModPack {
 					@SuppressLint("DiscouragedApi")
 					View sbContentsView = ((View) param.thisObject).findViewById(mContext.getResources().getIdentifier("status_bar_contents", "id", listenPackage));
 
+					if (sbContentsView == null) return;
+
 					if (SBPaddingStart == PADDING_DEFAULT && SBPaddingEnd == PADDING_DEFAULT)
 						return;
 
@@ -702,8 +736,18 @@ public class StatusbarMods extends XposedModPack {
 				.run(param -> new Timer().schedule(new TimerTask() {
 					@Override
 					public void run() {
+						try {
 						if (BatteryBarView.hasInstance()) {
-							BatteryBarView.getInstance().post(() -> refreshBatteryBar(BatteryBarView.getInstance()));
+							BatteryBarView.getInstance().post(() -> {
+								try {
+									refreshBatteryBar(BatteryBarView.getInstance());
+								} catch (Throwable t) {
+									log(t);
+								}
+							});
+						}
+						} catch (Throwable t) {
+							log(t);
 						}
 					}
 				}, 2000));
@@ -760,18 +804,31 @@ public class StatusbarMods extends XposedModPack {
 
 			if (ShadeHeaderControllerClass.getClazz() == null) //QPR2
 			{
-				ShadeHeaderControllerClass = ReflectedClass.of("com.android.systemui.shade.LargeScreenShadeHeaderController");
+				ShadeHeaderControllerClass = ReflectedClass.ofIfPossible("com.android.systemui.shade.LargeScreenShadeHeaderController");
 			}
 
 			ShadeHeaderControllerClass
 					.after("onInit")
 					.run(param -> {
-						View mView = (View) getObjectField(param.thisObject, "mView");
+						try {
+							View mView = (View) getObjectField(param.thisObject, "mView");
 
-						mView.findViewById(mContext.getResources().getIdentifier("clock", "id", mContext.getPackageName())).setOnClickListener(clickListener);
-						mView.findViewById(mContext.getResources().getIdentifier("clock", "id", mContext.getPackageName())).setOnLongClickListener(clickListener);
-						mView.findViewById(mContext.getResources().getIdentifier("date", "id", mContext.getPackageName())).setOnClickListener(clickListener);
-						mView.findViewById(mContext.getResources().getIdentifier("batteryRemainingIcon", "id", mContext.getPackageName())).setOnClickListener(clickListener);
+							View headerClock = mView.findViewById(mContext.getResources().getIdentifier("clock", "id", mContext.getPackageName()));
+							View headerDate = mView.findViewById(mContext.getResources().getIdentifier("date", "id", mContext.getPackageName()));
+							View headerBattery = mView.findViewById(mContext.getResources().getIdentifier("batteryRemainingIcon", "id", mContext.getPackageName()));
+
+							if (headerClock != null) {
+								headerClock.setOnClickListener(clickListener);
+								headerClock.setOnLongClickListener(clickListener);
+							}
+							if (headerDate != null) {
+								headerDate.setOnClickListener(clickListener);
+							}
+							if (headerBattery != null) {
+								headerBattery.setOnClickListener(clickListener);
+							}
+						} catch (Throwable ignored) {
+						}
 					});
 
 		} catch (Throwable ignored) {
@@ -823,69 +880,124 @@ public class StatusbarMods extends XposedModPack {
 		CollapsedStatusBarFragmentClass
 				.after("onViewCreated")
 				.run(param -> {
-					mStatusBarIconController = getObjectField(param.thisObject, "mStatusBarIconController");
-
-					if (findMethodExactIfExists(mStatusBarIconController.getClass(), "removeAllIconsForSlot", String.class, boolean.class) != null) {
-						mRemoveAllIconsForSlotParams = 2;
-					}
-
 					try {
-						mClockView = (TextView) getObjectField(param.thisObject, "mClockView");
-						updateClockColor();
+						mStatusBarIconController = getObjectField(param.thisObject, "mStatusBarIconController");
 					} catch (Throwable ignored) {
 					}
 
-					mStatusBar = (ViewGroup) getObjectField(mCollapsedStatusBarFragment, "mStatusBar");
-
-					mStatusBar.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> setHeights());
-
-					mStatusbarStartSide = mStatusBar.findViewById(mContext.getResources().getIdentifier("status_bar_start_side_except_heads_up", "id", mContext.getPackageName()));
-
-					mSystemIconArea = mStatusBar.findViewById(mContext.getResources().getIdentifier("statusIcons", "id", mContext.getPackageName()));
-
-					fullStatusbar = (FrameLayout) mStatusBar.getParent();
-
+					TextView clockView = null;
 					try {
-						mCenteredIconArea = (View) ((View) getObjectField(param.thisObject, "mCenteredIconArea")).getParent();
+						clockView = (TextView) getObjectField(param.thisObject, "mClockView");
 					} catch (Throwable ignored) {
-						mCenteredIconArea = new LinearLayout(mContext);
-						FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(WRAP_CONTENT, MATCH_PARENT);
-						lp.gravity = Gravity.CENTER;
-						mCenteredIconArea.setLayoutParams(lp);
-						mStatusBar.addView(mCenteredIconArea);
 					}
 
-					makeLeftSplitArea();
-
-					if (BBarEnabled) //in case we got the config but view wasn't ready yet
-					{
-						placeBatteryBar();
+					View centeredIconArea = null;
+					try {
+						centeredIconArea = (View) ((View) getObjectField(param.thisObject, "mCenteredIconArea")).getParent();
+					} catch (Throwable ignored) {
 					}
 
-					if (VolteIconEnabled || VowifiIconEnabled) //in case we got the config but context wasn't ready yet
-					{
-						initVoData();
-					}
-
-					if (networkOnSBEnabled) {
-						networkTrafficSB = NetworkTraffic.getInstance(mContext, true);
-						placeNTSB();
-					}
-
-					//<Showing vibration icon in collapsed statusbar>
-					if (showVibrationIcon) {
-						setShowVibrationIcon();
-					}
-					//</Showing vibration icon in collapsed statusbar>
-
-					//<modding clock>
-					placeClock();
-
-					if (mNotificationIconContainer.getChildCount() == 0) {
-						mNotificationContainerContainer.setVisibility(GONE);
-					}
-					setHeights();
+					onStatusBarViewCreated((ViewGroup) getObjectField(mCollapsedStatusBarFragment, "mStatusBar"), clockView, centeredIconArea);
 				});
+
+		//region A17+ home status bar (StatusBarRoot/HomeStatusBarViewBinderImpl instead of CollapsedStatusBarFragment)
+		if (isHomeStatusBarModern) {
+			//the status icon controller and the home DarkIconManager are handed to this binder right before the view binder runs
+			HomeStatusBarIconBlockListBinderClass
+					.before("bind")
+					.run(param -> {
+						try {
+							for (Object arg : param.args) {
+								if (arg == null) continue;
+								if (IconManagerClass.getClazz() != null && IconManagerClass.getClazz().isInstance(arg)) {
+									mHomeIconManager = arg;
+								} else if (StatusBarIconControllerImplClass.getClazz() != null && StatusBarIconControllerImplClass.getClazz().isInstance(arg)) {
+									mStatusBarIconController = arg;
+								}
+							}
+						} catch (Throwable ignored) {
+						}
+					});
+
+			//backup way to get the icon controller (singleton)
+			StatusBarIconControllerImplClass
+					.afterConstruction()
+					.run(param -> {
+						if (mStatusBarIconController == null)
+							mStatusBarIconController = param.thisObject;
+					});
+
+			//vibration icon: the blocklist now comes from a flow. we filter it on its way into the icon manager
+			IconManagerClass
+					.before("setBlockList")
+					.run(param -> {
+						try {
+							//home status bar only, as before A17 (keyguard bar and shade header use their own IconManagers)
+							if (param.thisObject != mHomeIconManager) return;
+							if (!(param.args[0] instanceof List)) return;
+							@SuppressWarnings("unchecked") List<String> originalList = new ArrayList<>((List<String>) param.args[0]);
+							setAdditionalInstanceField(param.thisObject, ORIGINAL_BLOCK_LIST_FIELD, originalList);
+
+							if (showVibrationIcon && originalList.contains(VIBRATION_SLOT)) {
+								List<String> newList = new ArrayList<>(originalList);
+								newList.removeAll(Collections.singleton(VIBRATION_SLOT));
+								param.args[0] = newList;
+							}
+						} catch (Throwable ignored) {
+						}
+					});
+
+			HomeStatusBarViewBinderImplClass
+					.after("bind")
+					.run(param -> {
+						try {
+							ViewGroup phoneStatusBarView = null;
+							boolean defaultDisplay = true;
+							for (Object arg : param.args) {
+								if (arg instanceof Integer) {
+									defaultDisplay = ((Integer) arg) == Display.DEFAULT_DISPLAY;
+								} else if (arg instanceof ViewGroup && phoneStatusBarView == null) {
+									phoneStatusBarView = (ViewGroup) arg;
+								}
+							}
+							if (!defaultDisplay || phoneStatusBarView == null) return;
+
+							View clock = phoneStatusBarView.findViewById(mContext.getResources().getIdentifier("clock", "id", mContext.getPackageName()));
+
+							onStatusBarViewCreated(phoneStatusBarView,
+									(clock instanceof TextView) ? (TextView) clock : null,
+									null);
+						} catch (Throwable t) {
+							log(t);
+						}
+					});
+
+			//clock show/hide is done inline in a coroutine lambda now. we detect it from the clock view itself
+			Method textViewVisibilityChanged = findMethodExactIfExists(TextView.class, "onVisibilityChanged", View.class, int.class);
+			if (textViewVisibilityChanged == null) {
+				textViewVisibilityChanged = findMethodExactIfExists(View.class, "onVisibilityChanged", View.class, int.class);
+			}
+			if (textViewVisibilityChanged != null) {
+				XposedBridge.hookMethod(textViewVisibilityChanged, new XC_MethodHook() {
+					@Override
+					protected void afterHookedMethod(MethodHookParam param) {
+						if (mClockView == null || param.thisObject != mClockView || param.args[0] != mClockView)
+							return;
+						boolean isVisible = ((int) param.args[1]) == VISIBLE;
+						if (lastClockVisible != null && lastClockVisible == isVisible) return;
+						lastClockVisible = isVisible;
+						for (ClockVisibilityCallback c : clockVisibilityCallbacks) {
+							try {
+								c.OnVisibilityChanged(isVisible);
+							} catch (Throwable ignored) {
+							}
+						}
+					}
+				});
+			}
+		}
+		//endregion
+
 		//clock mods
 
 		ClockClass
@@ -974,6 +1086,90 @@ public class StatusbarMods extends XposedModPack {
 		} catch (Throwable ignored) {
 		}
 		//endregion
+	}
+
+	private void onStatusBarViewCreated(ViewGroup statusBar, @Nullable TextView clockView, @Nullable View centeredIconArea) {
+		try {
+			if (statusBar == null) return;
+
+			if (mStatusBarIconController != null
+					&& findMethodExactIfExists(mStatusBarIconController.getClass(), "removeAllIconsForSlot", String.class, boolean.class) != null) {
+				mRemoveAllIconsForSlotParams = 2;
+			}
+
+			if (clockView != null) {
+				mClockView = clockView;
+				lastClockVisible = null;
+				try {
+					updateClockColor();
+				} catch (Throwable ignored) {
+				}
+			}
+
+			mStatusBar = statusBar;
+
+			mStatusBar.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> setHeights());
+
+			mStatusbarStartSide = mStatusBar.findViewById(mContext.getResources().getIdentifier("status_bar_start_side_except_heads_up", "id", mContext.getPackageName()));
+
+			mSystemIconArea = mStatusBar.findViewById(mContext.getResources().getIdentifier("statusIcons", "id", mContext.getPackageName()));
+
+			//pre-A17 the statusbar sits in a FrameLayout container. On A17 it's hosted by compose (and not yet attached here), so we use the PhoneStatusBarView (a FrameLayout) itself
+			fullStatusbar = (mStatusBar.getParent() instanceof FrameLayout)
+					? (FrameLayout) mStatusBar.getParent()
+					: (mStatusBar instanceof FrameLayout ? (FrameLayout) mStatusBar : null);
+
+			if (centeredIconArea != null) {
+				mCenteredIconArea = centeredIconArea;
+			} else {
+				mCenteredIconArea = new LinearLayout(mContext);
+				FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(WRAP_CONTENT, MATCH_PARENT);
+				lp.gravity = Gravity.CENTER;
+				mCenteredIconArea.setLayoutParams(lp);
+				mStatusBar.addView(mCenteredIconArea);
+			}
+
+			try {
+				makeLeftSplitArea();
+			} catch (Throwable t) {
+				log(t);
+			}
+
+			if (BBarEnabled) //in case we got the config but view wasn't ready yet
+			{
+				placeBatteryBar();
+			}
+
+			if (VolteIconEnabled || VowifiIconEnabled) //in case we got the config but context wasn't ready yet
+			{
+				initVoData();
+			}
+
+			if (networkOnSBEnabled) {
+				networkTrafficSB = NetworkTraffic.getInstance(mContext, true);
+				placeNTSB();
+			}
+
+			//<Showing vibration icon in collapsed statusbar>
+			if (showVibrationIcon) {
+				setShowVibrationIcon();
+			}
+			//</Showing vibration icon in collapsed statusbar>
+
+			//<modding clock>
+			try {
+				if (mClockView != null) placeClock();
+			} catch (Throwable t) {
+				log(t);
+			}
+
+			if (mNotificationIconContainer != null && mNotificationContainerContainer != null && mNotificationIconContainer.getChildCount() == 0) {
+				mNotificationContainerContainer.setVisibility(GONE);
+			}
+			setHeights();
+		} catch (Throwable t) {
+			log(t);
+		}
 	}
 
 	private void updateClockColor() {
@@ -1078,8 +1274,22 @@ public class StatusbarMods extends XposedModPack {
 	}
 
 	private void setHeights() {
+		if (mStatusBar == null || mNotificationContainerContainer == null || mLeftExtraRowContainer == null || mStatusBar.getLayoutParams() == null)
+			return;
+		try {
+			setHeightsInternal();
+		} catch (Throwable ignored) {
+		}
+	}
+
+	private void setHeightsInternal() {
 		Resources res = mContext.getResources();
-		@SuppressLint("DiscouragedApi") int statusbarHeight = mStatusBar.getLayoutParams().height - res.getDimensionPixelSize(res.getIdentifier("status_bar_padding_top", "dimen", mContext.getPackageName()));
+		int rawStatusbarHeight = mStatusBar.getLayoutParams().height;
+		if (rawStatusbarHeight <= 0) { //A17: not attached yet / MATCH_PARENT until PhoneStatusBarView.updateStatusBarHeight runs
+			rawStatusbarHeight = mStatusBar.getHeight();
+		}
+		if (rawStatusbarHeight <= 0) return;
+		@SuppressLint("DiscouragedApi") int statusbarHeight = rawStatusbarHeight - res.getDimensionPixelSize(res.getIdentifier("status_bar_padding_top", "dimen", mContext.getPackageName()));
 
 		mNotificationContainerContainer.getLayoutParams().height = (mLeftExtraRowContainer.getVisibility() == VISIBLE) ? statusbarHeight / 2 : MATCH_PARENT;
 		mLeftExtraRowContainer.getLayoutParams().height = ((mNotificationContainerContainer.getVisibility() == VISIBLE) ? statusbarHeight / 2 : MATCH_PARENT);
@@ -1131,9 +1341,23 @@ public class StatusbarMods extends XposedModPack {
 			setObjectField(statusbarIcon, "number", 0);
 			setObjectField(statusbarIcon, "contentDescription", slotName);
 
+			//A15+/A17: enum fields aren't initialized by objenesis; null values may crash the icon views
+			setEnumFieldIfNull(statusbarIcon, "type", "SystemIcon");
+			setEnumFieldIfNull(statusbarIcon, "shape", "WRAP_CONTENT");
+
 			return statusbarIcon;
 		} catch (Throwable ignored) {
 			return null;
+		}
+	}
+
+	@SuppressWarnings({"unchecked", "rawtypes"})
+	private static void setEnumFieldIfNull(Object object, String fieldName, String enumConstant) {
+		try {
+			java.lang.reflect.Field field = findFieldIfExists(object.getClass(), fieldName);
+			if (field == null || !field.getType().isEnum() || getObjectField(object, fieldName) != null) return;
+			setObjectField(object, fieldName, Enum.valueOf((Class) field.getType(), enumConstant));
+		} catch (Throwable ignored) {
 		}
 	}
 
@@ -1145,6 +1369,9 @@ public class StatusbarMods extends XposedModPack {
 			if (field.getName().toLowerCase().contains("icon"))
 				iconFiled[0] = field.getName();
 		});
+		if (iconFiled[0] == null) { //non-public field
+			iconFiled[0] = findFieldIfExists(StatusBarIconHolderClass.getClazz(), "icon") != null ? "icon" : "mIcon";
+		}
 
 		setObjectField(holder, iconFiled[0], statusbarIcon);
 
@@ -1191,7 +1418,11 @@ public class StatusbarMods extends XposedModPack {
 			TelephonyCallback.ServiceStateListener {
 		@Override
 		public void onServiceStateChanged(@NonNull ServiceState serviceState) {
-			updateVoData(false);
+			try {
+				updateVoData(false);
+			} catch (Throwable t) {
+				log(t);
+			}
 		}
 	}
 
@@ -1205,7 +1436,7 @@ public class StatusbarMods extends XposedModPack {
 				mStatusBar.post(() -> {
 					try {
 						callMethod(mStatusBarIconController, "setIcon", VO_LTE_SLOT, volteStatusbarIconHolder);
-					} catch (Exception ignored) {
+					} catch (Throwable ignored) {
 					}
 				});
 			} else {
@@ -1219,7 +1450,7 @@ public class StatusbarMods extends XposedModPack {
 				mStatusBar.post(() -> {
 					try {
 						callMethod(mStatusBarIconController, "setIcon", VO_WIFI_SLOT, vowifiStatusbarIconHolder);
-					} catch (Exception ignored) {
+					} catch (Throwable ignored) {
 					}
 				});
 			} else {
@@ -1246,6 +1477,21 @@ public class StatusbarMods extends XposedModPack {
 
 	//region vibrationicon related
 	private void setShowVibrationIcon() {
+		if (mCollapsedStatusBarFragment == null) { //A17+: re-feed the original blocklist into the hooked IconManager.setBlockList
+			final Object iconManager = mHomeIconManager;
+			if (iconManager == null) return;
+			new Handler(Looper.getMainLooper()).post(() -> {
+				try {
+					Object originalList = getAdditionalInstanceField(iconManager, ORIGINAL_BLOCK_LIST_FIELD);
+					if (originalList == null) {
+						originalList = new ArrayList<>((List<?>) getObjectField(iconManager, "mBlockList"));
+					}
+					callMethod(iconManager, "setBlockList", originalList);
+				} catch (Throwable ignored) {
+				}
+			});
+			return;
+		}
 		try {
 			@SuppressWarnings("unchecked") List<String> mBlockedIcons = (List<String>) getObjectField(mCollapsedStatusBarFragment, "mBlockedIcons");
 			Object mStatusBarIconController = getObjectField(mCollapsedStatusBarFragment, "mStatusBarIconController");
@@ -1309,6 +1555,7 @@ public class StatusbarMods extends XposedModPack {
 
 		@Override
 		public void onClick(View v) {
+			try {
 			String name = mContext.getResources().getResourceName(v.getId());
 
 			if (name.endsWith("clock")) {
@@ -1330,10 +1577,14 @@ public class StatusbarMods extends XposedModPack {
 				}
 				showBatteryPage();
 			}
+			} catch (Throwable t) {
+				log(t);
+			}
 		}
 
 		@Override
 		public boolean onLongClick(View v) {
+			try {
 			String name = mContext.getResources().getResourceName(v.getId());
 
 			if (name.endsWith("clock") || name.endsWith("date")) {
@@ -1344,6 +1595,10 @@ public class StatusbarMods extends XposedModPack {
 				return true;
 			}
 			return false;
+			} catch (Throwable t) {
+				log(t);
+				return false;
+			}
 		}
 	}
 
@@ -1354,7 +1609,13 @@ public class StatusbarMods extends XposedModPack {
 
 		dialog.setButton(BUTTON_NEUTRAL,
 				modRes.getText(R.string.battery_info_button_title),
-				(dialog1, which) -> showBatteryPage());
+				(dialog1, which) -> {
+					try {
+						showBatteryPage();
+					} catch (Throwable t) {
+						log(t);
+					}
+				});
 
 		dialog.show();
 	}
@@ -1456,8 +1717,12 @@ public class StatusbarMods extends XposedModPack {
 
 			String finalHideListString = hideListString;
 			mStatusBar.post(() -> {
+				try {
 				for (Object tunable : tunables) {
 					callMethod(tunable, "onTuningChanged", ICON_HIDE_LIST, finalHideListString);
+				}
+				} catch (Throwable t) {
+					log(t);
 				}
 			});
 		} catch (Throwable ignored) {

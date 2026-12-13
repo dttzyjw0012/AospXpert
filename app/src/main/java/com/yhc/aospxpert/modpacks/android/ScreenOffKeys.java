@@ -1,5 +1,6 @@
 package com.yhc.aospxpert.modpacks.android;
 
+import static de.robv.android.xposed.XposedBridge.log;
 import static android.os.VibrationAttributes.USAGE_ACCESSIBILITY;
 import static android.os.VibrationEffect.EFFECT_TICK;
 import static android.view.KeyEvent.ACTION_DOWN;
@@ -30,6 +31,8 @@ import android.os.SystemClock;
 import android.view.KeyEvent;
 import android.view.ViewConfiguration;
 
+import java.lang.reflect.Method;
+
 import org.apache.commons.lang3.SystemProperties;
 
 import de.robv.android.xposed.callbacks.XC_LoadPackage;
@@ -37,7 +40,6 @@ import com.yhc.aospxpert.modpacks.Constants;
 import com.yhc.aospxpert.modpacks.XposedModPack;
 import com.yhc.aospxpert.modpacks.utils.SystemUtils;
 import com.yhc.aospxpert.modpacks.utils.toolkit.ReflectedClass;
-import com.yhc.aospxpert.modpacks.utils.toolkit.ReflectedMethod;
 
 @SuppressWarnings("RedundantThrows")
 public class ScreenOffKeys extends XposedModPack {
@@ -72,7 +74,8 @@ public class ScreenOffKeys extends XposedModPack {
 
 	private static boolean controlFlashWithVolKeys = false;
 
-	ReflectedMethod launchAssistActionMethod;
+	Method launchAssistActionMethod;
+	private boolean mLaunchingCamera = false;
 	private Object windowMan;
 	private long mWakeTime = 0;
 
@@ -115,17 +118,23 @@ public class ScreenOffKeys extends XposedModPack {
 			ReflectedClass PowerKeyRuleClass = ReflectedClass.of("com.android.server.policy.PhoneWindowManager$PowerKeyRule");
 			ReflectedClass GestureLauncherServiceClass = ReflectedClass.of("com.android.server.GestureLauncherService");
 
-			launchAssistActionMethod = ReflectedMethod.ofName(PhoneWindowManagerClass, "launchAssistAction");
+			launchAssistActionMethod = findLaunchAssistActionMethod(PhoneWindowManagerClass.getClazz());
 
+			// A17 has handleCameraGesture(ZI)Z delegating to (ZIZ)Z; both get hooked. The first one to handle it sets the result.
 			GestureLauncherServiceClass.before("handleCameraGesture").run(param -> {
-				boolean screenIsOn = screenIsOn();
+				try {
+					if (mLaunchingCamera) return; //our own PHYSICAL_ACTION_CAMERA call; let the original run
 
-				boolean handled = launchAction(resolveAction(KEYCODE_CAMERA, screenIsOn),
-						screenIsOn,
-						true);
+					boolean screenIsOn = screenIsOn();
 
-				if (handled)
-					param.setResult(true);
+					boolean handled = launchAction(resolveAction(KEYCODE_CAMERA, screenIsOn),
+							screenIsOn,
+							true);
+
+					if (handled)
+						param.setResult(true);
+				} catch (Throwable ignored) {
+				}
 			});
 
 			PhoneWindowManagerClass
@@ -133,27 +142,42 @@ public class ScreenOffKeys extends XposedModPack {
 					.run(param -> {
 						windowMan = param.thisObject;
 
-						setObjectField(getObjectField(param.thisObject, "mGestureLauncherService"),
-								"mCameraDoubleTapPowerEnabled",
-								true);
+						try {
+							setObjectField(getObjectField(param.thisObject, "mGestureLauncherService"),
+									"mCameraDoubleTapPowerEnabled",
+									true);
+						} catch (Throwable ignored) {
+						}
 					});
 
 			PowerKeyRuleClass
 					.before("onLongPress")
 					.run(param -> {
-						boolean screenIsOn = screenIsOn();
+						try {
+							boolean screenIsOn = screenIsOn();
 
-						if (launchAction(resolveAction(KEYCODE_POWER, screenIsOn),
-								screenIsOn,
-								false))
-							param.setResult(null);
+							if (launchAction(resolveAction(KEYCODE_POWER, screenIsOn),
+									screenIsOn,
+									false))
+								param.setResult(null);
+						} catch (Throwable ignored) {
+						}
 					});
 
 			PhoneWindowManagerClass
 					.before("startedWakingUp")
 					.run(param -> {
-						if ((int) param.args[param.args.length - 1] == WAKE_REASON_POWER_BUTTON) {
-							mWakeTime = SystemClock.uptimeMillis();
+						// Wake reason is the last int arg; A17 appends a boolean: (IIZ)V
+						try {
+						for (int i = param.args.length - 1; i >= 0; i--) {
+							if (param.args[i] instanceof Integer) {
+								if ((int) param.args[i] == WAKE_REASON_POWER_BUTTON) {
+									mWakeTime = SystemClock.uptimeMillis();
+								}
+								break;
+							}
+						}
+						} catch (Throwable ignored) {
 						}
 					});
 
@@ -202,6 +226,26 @@ public class ScreenOffKeys extends XposedModPack {
 					});
 		} catch (Throwable ignored) {
 		}
+	}
+
+	/**
+	 * Picks launchAssistAction(String, int, long, int); falls back to the (String, int, int, long, int) overload (A17)
+	 */
+	private static Method findLaunchAssistActionMethod(Class<?> phoneWindowManagerClass) {
+		Method fallback = null;
+		for (Method method : phoneWindowManagerClass.getDeclaredMethods()) {
+			if (!method.getName().equals("launchAssistAction")) continue;
+			Class<?>[] types = method.getParameterTypes();
+			if (types.length == 4 && types[1] == int.class && types[2] == long.class && types[3] == int.class) {
+				method.setAccessible(true);
+				return method;
+			}
+			if (types.length == 5 && types[1] == int.class && types[2] == int.class && types[3] == long.class && types[4] == int.class) {
+				fallback = method;
+			}
+		}
+		if (fallback != null) fallback.setAccessible(true);
+		return fallback;
 	}
 
 	private void handleFlashKeys(KeyEvent event, Handler handler) {
@@ -302,14 +346,21 @@ public class ScreenOffKeys extends XposedModPack {
 				case PHYSICAL_ACTION_CAMERA:
 					try {
 						Object gestureLauncherService = getObjectField(windowMan, "mGestureLauncherService");
+						mLaunchingCamera = true;
 						handled = (boolean) callMethod(gestureLauncherService, "handleCameraGesture", false, CAMERA_LAUNCH_SOURCE_POWER_DOUBLE_TAP);
 						shouldSleep = false;
 					} catch (Throwable ignored) {
+					} finally {
+						mLaunchingCamera = false;
 					}
 					break;
 				case PHYSICAL_ACTION_ASSISTANT:
 					try {
-						launchAssistActionMethod.invoke(windowMan, null, -2, SystemClock.uptimeMillis(), INVOCATION_TYPE_POWER_BUTTON_LONG_PRESS);
+						if (launchAssistActionMethod.getParameterCount() == 5) { //(String hint, int deviceId, int displayId, long eventTime, int invocationType)
+							launchAssistActionMethod.invoke(windowMan, null, -2, -1, SystemClock.uptimeMillis(), INVOCATION_TYPE_POWER_BUTTON_LONG_PRESS);
+						} else { //(String hint, int deviceId, long eventTime, int invocationType)
+							launchAssistActionMethod.invoke(windowMan, null, -2, SystemClock.uptimeMillis(), INVOCATION_TYPE_POWER_BUTTON_LONG_PRESS);
+						}
 						handled = true;
 						shouldSleep = false;
 					} catch (Throwable ignored) {
@@ -339,10 +390,14 @@ public class ScreenOffKeys extends XposedModPack {
 				}
 				if (!screenIsOn && shouldSleep) {
 					new Thread(() -> {
+						try {
 						if (delaySleep) {
 							threadSleep(500);
 						}
 						sleep();
+						} catch (Throwable t) {
+							log(t);
+						}
 					}).start();
 				}
 			}

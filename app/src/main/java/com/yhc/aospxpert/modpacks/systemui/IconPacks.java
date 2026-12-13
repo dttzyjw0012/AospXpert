@@ -1,5 +1,6 @@
 package com.yhc.aospxpert.modpacks.systemui;
 
+import static de.robv.android.xposed.XposedBridge.log;
 import static com.yhc.aospxpert.modpacks.XPrefs.Xprefs;
 import static com.yhc.aospxpert.utils.ThemePackMapping.DRAWABLE_MAPPING_KEY;
 import static com.yhc.aospxpert.utils.ThemePackMapping.TYPE_DRAWABLE;
@@ -92,6 +93,7 @@ public class IconPacks extends XposedModPack {
 
 	private void updateMapping(boolean shallRefresh) {
 		new Thread(() -> {
+			try {
 			drawableMapping = getIDMapping(TYPE_DRAWABLE, "drawable");
 			if(drawableMapping.isEmpty())
 			{
@@ -103,6 +105,9 @@ public class IconPacks extends XposedModPack {
 			}
 			if(shallRefresh)
 				refreshUI();
+			} catch (Throwable t) {
+				log(t);
+			}
 		}).start();
 	}
 

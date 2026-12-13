@@ -83,6 +83,22 @@ public class SystemUtils {
 	private Handler mHandler;
 	private Method mSetTorchModeMethod;
 
+	/** First existing resource id among names (renamed resources across Android versions), or 0. */
+	@SuppressLint("DiscouragedApi")
+	public static int findResId(android.content.res.Resources res, String type, String pkg, String... names) {
+		for (String name : names) {
+			int id = res.getIdentifier(name, type, pkg);
+			if (id != 0) return id;
+		}
+		return 0;
+	}
+
+	/** Status bar battery icon height; A17 renamed it to status_bar_battery_unified_icon_height. */
+	public static int statusbarBatteryHeightResId(Context context) {
+		return findResId(context.getResources(), "dimen", context.getPackageName(),
+				"status_bar_battery_icon_height", "status_bar_battery_unified_icon_height", "status_bar_icon_size");
+	}
+
 	public static void restartSystemUI() {
 		BootLoopProtector.resetCounter("com.android.systemui");
 
@@ -288,7 +304,11 @@ public class SystemUtils {
 					int newLevel = intent.getIntExtra(EXTRA_VOLUME_STREAM_VALUE, 0);
 					for(ChangeListener listener : mVolumeChangeListeners)
 					{
-						listener.onChanged(newLevel);
+						try { //runs in a broadcast receiver outside any hook: an exception here kills SystemUI
+							listener.onChanged(newLevel);
+						} catch (Throwable t) {
+							log(t);
+						}
 					}
 				}
 			}
@@ -347,16 +367,21 @@ public class SystemUtils {
 
 	private void animateFlashLightOn(int level) {
 		mHandler.post(() -> {
+			try {
 			ValueAnimator valueAnimator = ValueAnimator
 					.ofInt(0, level)
 					.setDuration(FADE_DURATION);
 			valueAnimator.addUpdateListener(animation -> setFlashLevel(true, (Integer) animation.getAnimatedValue()));
 			valueAnimator.start();
+			} catch (Throwable t) {
+				log(t);
+			}
 		});
 	}
 
 	private void animateFlashLightOff() {
 		mHandler.post(() -> {
+			try {
 			ValueAnimator valueAnimator = ValueAnimator
 					.ofInt(getFlashStrengthInternal(), 0)
 					.setDuration(500);
@@ -368,6 +393,9 @@ public class SystemUtils {
 				}
 			});
 			valueAnimator.start();
+			} catch (Throwable t) {
+				log(t);
+			}
 		});
 	}
 	public static int getFlashlightLevel(float flashPct)
